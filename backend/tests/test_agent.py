@@ -62,6 +62,19 @@ async def test_fallback_creates_small_sepolia_transfer_when_recipient_is_configu
 
 
 @pytest.mark.asyncio
+async def test_fallback_reason_is_concise_and_does_not_echo_untrusted_objective():
+    objective = "untrusted-objective-" * 100
+
+    decision = await AgentService(
+        openai_client=None, recipient_address=RECIPIENT
+    ).decide(portfolio(), market(), objective)
+
+    assert decision.reason == "Safe Sepolia demo transfer."
+    assert objective not in decision.reason
+    assert len(decision.reason) <= 80
+
+
+@pytest.mark.asyncio
 async def test_fallback_holds_when_recipient_is_missing():
     decision = await AgentService(openai_client=None, recipient_address=None).decide(
         portfolio(), market(), "Preserve capital"

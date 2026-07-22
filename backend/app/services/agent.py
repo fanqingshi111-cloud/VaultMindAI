@@ -72,9 +72,9 @@ class AgentService:
     ) -> AgentDecision:
         if self._provider is not None:
             return await self._provider.create_decision(portfolio, market, objective)
-        return self._fallback_decision(objective)
+        return self._fallback_decision()
 
-    def _fallback_decision(self, objective: str) -> AgentDecision:
+    def _fallback_decision(self) -> AgentDecision:
         if self._recipient_address:
             return AgentDecision(
                 id=f"fallback-{uuid4()}",
@@ -84,7 +84,7 @@ class AgentService:
                 target="demo-recipient",
                 target_address=self._recipient_address,
                 chain_id=11155111,
-                reason=f"Safe Sepolia demo transfer for: {objective}",
+                reason="Safe Sepolia demo transfer.",
                 confidence=0.75,
                 requires_execution=True,
             )
@@ -95,7 +95,7 @@ class AgentService:
             token="ETH",
             target="vault",
             chain_id=11155111,
-            reason="No configured demo recipient; holding funds.",
+            reason="No demo recipient configured; funds held.",
             confidence=1.0,
             requires_execution=False,
         )
