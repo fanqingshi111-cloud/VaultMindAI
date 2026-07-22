@@ -85,3 +85,74 @@ def test_core_contracts_preserve_literals_defaults_and_response_shape():
     assert AnalyzeResponse(decision=decision, risk_preview=risk).risk_preview.allowed is True
     assert ExecuteAgentResponse(decision=decision, risk_evaluation=risk).outcome == "held"
     assert ExecutionReceipt(status="simulated", raw={}).retryable is False
+
+
+@pytest.mark.parametrize(
+    "action",
+    ["HOLD", "TRANSFER", "SUPPLY_TO_PROTOCOL", "WITHDRAW_FROM_PROTOCOL"],
+)
+def test_agent_decision_supports_all_approved_actions(action):
+    decision = AgentDecision(
+        id="dec-1",
+        action=action,
+        amount="0.0001",
+        token="ETH",
+        target="demo-target",
+        chain_id=11155111,
+        reason="Approved action",
+        confidence=0.8,
+        requires_execution=action != "HOLD",
+    )
+
+    assert decision.action == action
+
+
+@pytest.mark.parametrize("kind", ["transfer", "contract_call", "protocol_action"])
+def test_execution_request_supports_all_approved_kinds(kind):
+    request = ExecutionRequest(
+        kind=kind,
+        chain_id=11155111,
+        token="ETH",
+        amount="0.0001",
+        recipient=None,
+        idempotency_key="decision-1",
+        contract_address=None,
+        function_name=None,
+        function_args=None,
+        protocol_action=None,
+    )
+
+    assert request.kind == kind
+
+
+def test_contracts_include_optional_context_and_execution_receipt_fields():
+    portfolio = PortfolioState(
+        vault_id="demo-vault",
+        owner_label="Demo owner",
+        base_asset="ETH",
+        total_balance="1",
+        available_balance="1",
+        reserved_balance="0",
+        risk_profile="MEDIUM",
+    )
+    risk = RiskEvaluation(
+        decision_id="dec-1",
+        allowed=False,
+        blocked_reason="Live execution disabled",
+    )
+    receipt = ExecutionReceipt(
+        execution_id="exec-1",
+        status="completed",
+        transaction_link="https://example.test/tx/1",
+        gas_used_wei=21000,
+        error=None,
+        raw={"provider": "keeperhub"},
+    )
+
+    assert portfolio.owner_label == "Demo owner"
+    assert portfolio.risk_profile == "MEDIUM"
+    assert risk.blocked_reason == "Live execution disabled"
+    assert receipt.execution_id == "exec-1"
+    assert receipt.transaction_link == "https://example.test/tx/1"
+    assert receipt.gas_used_wei == 21000
+    assert receipt.error is None

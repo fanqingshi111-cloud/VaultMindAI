@@ -15,11 +15,12 @@ class ContractModel(BaseModel):
 
 class PortfolioState(ContractModel):
     vault_id: str
+    owner_label: str | None = None
     base_asset: str
     total_balance: Decimal
     available_balance: Decimal
     reserved_balance: Decimal
-    risk_profile: Literal["LOW", "MODERATE", "HIGH"]
+    risk_profile: Literal["LOW", "MEDIUM", "HIGH"]
 
 
 class MarketOpportunity(ContractModel):
@@ -35,7 +36,9 @@ class MarketSnapshot(ContractModel):
 
 class AgentDecision(ContractModel):
     id: str
-    action: Literal["HOLD", "TRANSFER"]
+    action: Literal[
+        "HOLD", "TRANSFER", "SUPPLY_TO_PROTOCOL", "WITHDRAW_FROM_PROTOCOL"
+    ]
     amount: Decimal
     token: str
     target: str
@@ -56,27 +59,34 @@ class RiskEvaluation(ContractModel):
     decision_id: str
     allowed: bool
     checks: list[RiskCheck] = Field(default_factory=list)
+    blocked_reason: str | None = None
 
 
 class ExecutionRequest(ContractModel):
-    kind: Literal["transfer"]
+    kind: Literal["transfer", "contract_call", "protocol_action"]
     chain_id: int
     token: str
     amount: Decimal
-    recipient: str
+    recipient: str | None = None
     idempotency_key: str
+    contract_address: str | None = None
+    function_name: str | None = None
+    function_args: dict[str, Any] | None = None
+    protocol_action: str | None = None
 
 
 class ExecutionReceipt(ContractModel):
+    execution_id: str | None = None
     status: Literal["simulated", "pending", "running", "completed", "failed"]
-    request_id: str | None = None
-    transaction_hash: str | None = None
+    transaction_link: str | None = None
+    gas_used_wei: int | None = None
+    error: str | None = None
     retryable: bool = False
     raw: dict[str, Any] = Field(default_factory=dict)
 
 
 class AnalyzeRequest(ContractModel):
-    risk_profile: Literal["LOW", "MODERATE", "HIGH"]
+    risk_profile: Literal["LOW", "MEDIUM", "HIGH"]
     objective: str
 
 
