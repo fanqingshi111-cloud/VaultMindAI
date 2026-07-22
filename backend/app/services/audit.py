@@ -12,10 +12,9 @@ from app.schemas import AgentDecision, ExecutionReceipt, RiskEvaluation
 
 _SENSITIVE_KEY_MARKERS = (
     "authorization",
+    "authheader",
     "apikey",
-    "accesstoken",
-    "refreshtoken",
-    "bearertoken",
+    "credential",
     "password",
     "secret",
     "privatekey",
@@ -29,6 +28,8 @@ def _is_sensitive_key(key: object) -> bool:
     normalized = "".join(character for character in key.lower() if character.isalnum())
     if normalized == "token":
         return False
+    if normalized.endswith("token"):
+        return True
     return any(marker in normalized for marker in _SENSITIVE_KEY_MARKERS)
 
 

@@ -115,6 +115,14 @@ def test_execution_evidence_omits_nested_sensitive_key_variants_but_keeps_asset_
         "private_key": "private-key-value",
         "seed_phrase": "seed-phrase-value",
         "BeArEr-ToKeN": "bearer-value",
+        "auth_token": "auth-token-value",
+        "api_token": "api-token-value",
+        "session-token": "session-token-value",
+        "idToken": "id-token-value",
+        "bearer_token": "bearer-token-value",
+        "client_credentials": "client-credentials-value",
+        "credential": "credential-value",
+        "authHeader": "auth-header-value",
     }
     service = AuditService(session)
     service.record_execution(
@@ -125,7 +133,10 @@ def test_execution_evidence_omits_nested_sensitive_key_variants_but_keeps_asset_
         decision_id="decision-1",
         tool_name="execute_transfer",
         tool_schema={"type": "object"},
-        arguments={"request": sensitive_values, "asset": {"token": "ETH"}},
+        arguments={
+            "request": sensitive_values,
+            "asset": {"token": "ETH", "tokenAddress": "0xasset"},
+        },
     )
     session.commit()
 
@@ -137,3 +148,4 @@ def test_execution_evidence_omits_nested_sensitive_key_variants_but_keeps_asset_
         assert value not in row.raw_result_json
     assert '"token":"ETH"' in row.sanitized_arguments_json
     assert '"token":"ETH"' in row.raw_result_json
+    assert '"tokenAddress":"0xasset"' in row.sanitized_arguments_json
