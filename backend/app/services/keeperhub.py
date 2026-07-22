@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any
 
+from app.schemas import ExecutionReceipt, ExecutionRequest
 from app.services.mcp_client import McpConfigurationError, SessionFactory
 
 
@@ -20,6 +21,7 @@ class KeeperHubToolContract:
     amount_field: str
     simulate_field: str
     execution_id_field: str
+    network_uses_chain_id: bool = False
 
 
 @dataclass(frozen=True)
@@ -120,6 +122,7 @@ class KeeperHubAdapter:
                     amount_field=amount,
                     simulate_field=simulate,
                     execution_id_field=execution_id,
+                    network_uses_chain_id=network == "chainId",
                 )
                 schema_hash = _canonical_schema_hash(transfer_schema)
                 self.documentation = await session.call_tool("tools_documentation", {})
@@ -149,3 +152,127 @@ class KeeperHubAdapter:
     def _remember(self, capabilities: KeeperHubCapabilities) -> KeeperHubCapabilities:
         self._capabilities = capabilities
         return capabilities
+
+    async def simulate(self, request: ExecutionRequest) -> ExecutionReceipt:
+        return await self._transfer(request, simulate=True)
+
+    async def execute(self, request: ExecutionRequest) -> ExecutionReceipt:
+        return await self._transfer(request, simulate=False)
+
+    async def get_status(self, execution_id: str) -> ExecutionReceipt:
+        capabilities = self._capabilities
+        if capabilities is None or not capabilities.ready or capabilities.contract is None:
+            return self._failed_receipt("KeeperHub adapter is not ready")
+        try:
+            async with self._session_factory.session() as session:
+                result = await session.call_tool(
+                    "get_direct_execution_status",
+                    {capabilities.contract.execution_id_field: execution_id},
+                )
+            return self._normalize_result(result)
+        except Exception:
+            return self._failed_receipt("KeeperHub status request failed", retryable=True)
+
+    async def _transfer(
+        self, request: ExecutionRequest, *, simulate: bool
+    ) -> ExecutionReceipt:
+        error = self._route_a_error(request)
+        if error is not None:
+            return self._failed_receipt(error)
+        capabilities = self._capabilities
+        if capabilities is None or not capabilities.ready or capabilities.contract is None:
+            return self._failed_receipt("KeeperHub adapter is not ready")
+        contract = capabilities.contract
+        arguments = {
+            contract.network_field: (
+                str(request.chain_id) if contract.network_uses_chain_id else "sepolia"
+            ),
+            contract.recipient_field: request.recipient,
+            contract.amount_field: str(request.amount),
+            contract.simulate_field: simulate,
+        }
+        try:
+            async with self._session_factory.session() as session:
+                result = await session.call_tool("execute_transfer", arguments)
+            return self._normalize_result(result, simulated=simulate)
+        except Exception:
+            return self._failed_receipt("KeeperHub transfer request failed", retryable=True)
+
+    @staticmethod
+    def _route_a_error(request: ExecutionRequest) -> str | None:
+        if request.kind != "transfer":
+            return "Only Route A transfers are supported"
+        if request.chain_id != 11155111 or request.token != "ETH":
+            return "Only native Sepolia ETH transfers are supported"
+        if not request.recipient:
+            return "A transfer recipient is required"
+        return None
+
+    @staticmethod
+    def _value(source: Any, name: str, default: Any = None) -> Any:
+        if isinstance(source, dict):
+            return source.get(name, default)
+        return getattr(source, name, default)
+
+    @classmethod
+    def _payload_and_text(cls, result: Any) -> tuple[dict[str, Any], str]:
+        structured = cls._value(result, "structuredContent")
+        if isinstance(structured, dict):
+            return structured, ""
+        texts: list[str] = []
+        for item in cls._value(result, "content", []) or []:
+            text = cls._value(item, "text")
+            if isinstance(text, str):
+                texts.append(text)
+        plain_text = "\n".join(texts)
+        if plain_text:
+            try:
+                parsed = json.loads(plain_text)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                return parsed, plain_text
+        return {}, plain_text
+
+    @classmethod
+    def _normalize_result(
+        cls, result: Any, *, simulated: bool = False
+    ) -> ExecutionReceipt:
+        payload, plain_text = cls._payload_and_text(result)
+        is_error = bool(cls._value(result, "isError", False))
+        error = payload.get("error")
+        if not isinstance(error, str) or not error:
+            error = plain_text or None
+        if is_error:
+            return cls._failed_receipt(error or "KeeperHub tool returned an error", raw=payload)
+
+        status_value = payload.get("status", payload.get("result", "pending"))
+        status = str(status_value).lower()
+        allowed_statuses = {"simulated", "pending", "running", "completed", "failed"}
+        if simulated:
+            status = "simulated"
+        elif status not in allowed_statuses:
+            status = "failed" if error else "pending"
+        if error:
+            status = "failed"
+        return ExecutionReceipt(
+            execution_id=payload.get("executionId", payload.get("execution_id")),
+            status=status,
+            transaction_hash=payload.get("transactionHash", payload.get("transaction_hash")),
+            transaction_link=payload.get("transactionLink", payload.get("transaction_link")),
+            gas_used_wei=str(
+                payload.get("gasUsedWei", payload.get("gas_used_wei", payload.get("gasEstimate", "")))
+            )
+            or None,
+            raw=payload,
+            error=error,
+            retryable=bool(payload.get("retryable", False)),
+        )
+
+    @staticmethod
+    def _failed_receipt(
+        error: str, *, raw: dict[str, Any] | None = None, retryable: bool = False
+    ) -> ExecutionReceipt:
+        return ExecutionReceipt(
+            status="failed", raw=raw or {}, error=error, retryable=retryable
+        )
