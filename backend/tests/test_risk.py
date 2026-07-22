@@ -20,8 +20,8 @@ CHECK_ORDER = [
 ]
 
 
-def engine() -> RiskEngine:
-    settings = Settings(_env_file=None, demo_recipient_address=RECIPIENT)
+def engine(recipient: str | None = RECIPIENT) -> RiskEngine:
+    settings = Settings(_env_file=None, demo_recipient_address=recipient)
     return RiskEngine(settings)
 
 
@@ -113,3 +113,30 @@ def test_hold_is_allowed_without_execution_checks():
         ("no_execution_required", "PASS")
     ]
     assert result.blocked_reason is None
+
+
+@pytest.mark.parametrize("configured_recipient", [None, "", "   "])
+def test_missing_or_blank_configured_recipient_blocks_transfer(configured_recipient):
+    decision_target = RECIPIENT if configured_recipient is None else configured_recipient
+    result = engine(configured_recipient).evaluate(
+        transfer(target_address=decision_target), portfolio()
+    )
+
+    assert result.allowed is False
+    assert any(
+        check.name == "target_allowlist" and check.status == "FAIL"
+        for check in result.checks
+    )
+
+
+@pytest.mark.parametrize("decision_target", ["", "   "])
+def test_blank_decision_target_blocks_transfer(decision_target):
+    result = engine().evaluate(
+        transfer(target_address=decision_target), portfolio()
+    )
+
+    assert result.allowed is False
+    assert any(
+        check.name == "target_allowlist" and check.status == "FAIL"
+        for check in result.checks
+    )

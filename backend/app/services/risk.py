@@ -103,6 +103,8 @@ def _target_allowlist(
     passed = (
         configured is not None
         and decision.target_address is not None
+        and bool(configured.strip())
+        and bool(decision.target_address.strip())
         and decision.target_address.casefold() == configured.casefold()
     )
     return _check(
