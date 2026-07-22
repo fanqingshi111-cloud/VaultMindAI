@@ -4,6 +4,7 @@ from hashlib import sha256
 from typing import Any
 
 from app.schemas import ExecutionReceipt, ExecutionRequest
+from app.sanitization import sanitize_payload
 from app.services.mcp_client import McpConfigurationError, SessionFactory
 
 
@@ -204,7 +205,7 @@ class KeeperHubAdapter:
             return "Only Route A transfers are supported"
         if request.chain_id != 11155111 or request.token != "ETH":
             return "Only native Sepolia ETH transfers are supported"
-        if not request.recipient:
+        if not request.recipient or not request.recipient.strip():
             return "A transfer recipient is required"
         return None
 
@@ -239,12 +240,15 @@ class KeeperHubAdapter:
         cls, result: Any, *, simulated: bool = False
     ) -> ExecutionReceipt:
         payload, plain_text = cls._payload_and_text(result)
+        raw_evidence = cls._raw_evidence(result)
         is_error = bool(cls._value(result, "isError", False))
         error = payload.get("error")
         if not isinstance(error, str) or not error:
             error = plain_text or None
         if is_error:
-            return cls._failed_receipt(error or "KeeperHub tool returned an error", raw=payload)
+            return cls._failed_receipt(
+                error or "KeeperHub tool returned an error", raw=raw_evidence
+            )
 
         status_value = payload.get("status", payload.get("result", "pending"))
         status = str(status_value).lower()
@@ -264,7 +268,7 @@ class KeeperHubAdapter:
                 payload.get("gasUsedWei", payload.get("gas_used_wei", payload.get("gasEstimate", "")))
             )
             or None,
-            raw=payload,
+            raw=raw_evidence,
             error=error,
             retryable=bool(payload.get("retryable", False)),
         )
@@ -276,3 +280,15 @@ class KeeperHubAdapter:
         return ExecutionReceipt(
             status="failed", raw=raw or {}, error=error, retryable=retryable
         )
+
+    @classmethod
+    def _raw_evidence(cls, result: Any) -> dict[str, Any]:
+        evidence: dict[str, Any] = {"isError": bool(cls._value(result, "isError", False))}
+        structured = cls._value(result, "structuredContent")
+        content = cls._value(result, "content")
+        if structured is not None:
+            evidence["structuredContent"] = structured
+        if content is not None:
+            evidence["content"] = content
+        sanitized = sanitize_payload(evidence)
+        return sanitized if isinstance(sanitized, dict) else {}

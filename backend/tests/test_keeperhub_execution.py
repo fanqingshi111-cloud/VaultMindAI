@@ -1,4 +1,5 @@
 from decimal import Decimal
+import json
 
 import pytest
 
@@ -121,3 +122,87 @@ async def test_get_status_uses_discovered_execution_id_field_and_normalizes_resp
     assert receipt.transaction_hash == "0xabc"
     assert receipt.transaction_link == "https://sepolia.example/tx/0xabc"
     assert receipt.gas_used_wei == "21000"
+
+
+@pytest.mark.asyncio
+async def test_whitespace_recipient_fails_without_execute_transfer_call():
+    fake = FakeSessionFactory(tools=required_tools())
+    request = execution_request().model_copy(update={"recipient": "   "})
+    adapter = await ready_adapter(fake)
+
+    receipt = await adapter.simulate(request)
+
+    assert receipt.status == "failed"
+    assert receipt.error == "A transfer recipient is required"
+    assert [name for name, _ in fake.fake_session.calls] == ["tools_documentation"]
+
+
+@pytest.mark.asyncio
+async def test_plain_error_preserves_sanitized_raw_mcp_evidence():
+    raw_error = {
+        "isError": True,
+        "content": [
+            {
+                "type": "text",
+                "text": "insufficient balance",
+                "api-token": "never-store",
+            }
+        ],
+        "authorization_header": "Bearer never-store",
+    }
+    fake = FakeSessionFactory(tools=required_tools(), results=[raw_error])
+
+    receipt = await (await ready_adapter(fake)).simulate(execution_request())
+
+    assert receipt.status == "failed"
+    assert receipt.raw["isError"] is True
+    assert receipt.raw["content"][0]["text"] == "insufficient balance"
+    serialized = json.dumps(receipt.raw)
+    assert "authorization_header" not in serialized
+    assert "api-token" not in serialized
+    assert "never-store" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_structured_result_preserves_sanitized_raw_mcp_evidence():
+    raw_result = {
+        "isError": False,
+        "structuredContent": {
+            "executionId": "direct_1",
+            "status": "pending",
+            "client_secret": "never-store",
+        },
+        "content": [{"type": "text", "text": "fallback", "token": "ETH"}],
+    }
+    fake = FakeSessionFactory(tools=required_tools(), results=[raw_result])
+
+    receipt = await (await ready_adapter(fake)).execute(execution_request())
+
+    assert receipt.execution_id == "direct_1"
+    assert receipt.raw["isError"] is False
+    assert receipt.raw["structuredContent"]["executionId"] == "direct_1"
+    assert receipt.raw["content"][0]["token"] == "ETH"
+    serialized = json.dumps(receipt.raw)
+    assert "client_secret" not in serialized
+    assert "never-store" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_object_content_is_preserved_as_json_evidence_without_repr():
+    class TextBlock:
+        type = "text"
+        text = "plain MCP failure"
+
+        def model_dump(self, mode: str):
+            return {"type": self.type, "text": self.text, "secret": "never-store"}
+
+    class ToolResult:
+        isError = True
+        structuredContent = None
+        content = [TextBlock()]
+
+    fake = FakeSessionFactory(tools=required_tools(), results=[ToolResult()])
+    receipt = await (await ready_adapter(fake)).simulate(execution_request())
+
+    assert receipt.raw["content"] == [{"type": "text", "text": "plain MCP failure"}]
+    assert "TextBlock object" not in json.dumps(receipt.raw)

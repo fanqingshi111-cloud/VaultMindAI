@@ -7,46 +7,12 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from app.models import AgentDecisionRecord, AuditEvent, KeeperHubExecution, RiskEvaluationRecord
+from app.sanitization import sanitize_payload
 from app.schemas import AgentDecision, ExecutionReceipt, RiskEvaluation
 
 
-_SENSITIVE_KEY_MARKERS = (
-    "authorization",
-    "authheader",
-    "apikey",
-    "credential",
-    "password",
-    "secret",
-    "privatekey",
-    "seedphrase",
-)
-
-
-def _is_sensitive_key(key: object) -> bool:
-    if not isinstance(key, str):
-        return False
-    normalized = "".join(character for character in key.lower() if character.isalnum())
-    if normalized == "token":
-        return False
-    if normalized.endswith("token"):
-        return True
-    return any(marker in normalized for marker in _SENSITIVE_KEY_MARKERS)
-
-
-def _safe_value(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            key: _safe_value(item)
-            for key, item in value.items()
-            if not _is_sensitive_key(key)
-        }
-    if isinstance(value, list):
-        return [_safe_value(item) for item in value]
-    return value
-
-
 def _json(value: Any) -> str:
-    return json.dumps(_safe_value(value), sort_keys=True, separators=(",", ":"))
+    return json.dumps(sanitize_payload(value), sort_keys=True, separators=(",", ":"))
 
 
 class AuditService:
