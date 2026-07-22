@@ -10,7 +10,26 @@ from app.models import AgentDecisionRecord, AuditEvent, KeeperHubExecution, Risk
 from app.schemas import AgentDecision, ExecutionReceipt, RiskEvaluation
 
 
-_SENSITIVE_KEYS = {"authorization", "api_key", "apikey", "password", "secret", "token"}
+_SENSITIVE_KEY_MARKERS = (
+    "authorization",
+    "apikey",
+    "accesstoken",
+    "refreshtoken",
+    "bearertoken",
+    "password",
+    "secret",
+    "privatekey",
+    "seedphrase",
+)
+
+
+def _is_sensitive_key(key: object) -> bool:
+    if not isinstance(key, str):
+        return False
+    normalized = "".join(character for character in key.lower() if character.isalnum())
+    if normalized == "token":
+        return False
+    return any(marker in normalized for marker in _SENSITIVE_KEY_MARKERS)
 
 
 def _safe_value(value: Any) -> Any:
@@ -18,7 +37,7 @@ def _safe_value(value: Any) -> Any:
         return {
             key: _safe_value(item)
             for key, item in value.items()
-            if key.lower() not in _SENSITIVE_KEYS
+            if not _is_sensitive_key(key)
         }
     if isinstance(value, list):
         return [_safe_value(item) for item in value]

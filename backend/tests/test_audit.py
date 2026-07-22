@@ -100,3 +100,40 @@ def test_mcp_evidence_is_persisted_without_authorization_header(session):
     assert row.tool_schema_hash
     assert "Authorization" not in row.sanitized_arguments_json
     assert "never-store" not in row.sanitized_arguments_json
+
+
+def test_execution_evidence_omits_nested_sensitive_key_variants_but_keeps_asset_token(
+    session,
+):
+    sensitive_values = {
+        "x-api-key": "api-key-value",
+        "keeperhub_api_key": "keeperhub-key-value",
+        "authorization_header": "authorization-value",
+        "access_token": "access-value",
+        "refresh-token": "refresh-value",
+        "client_secret": "client-secret-value",
+        "private_key": "private-key-value",
+        "seed_phrase": "seed-phrase-value",
+        "BeArEr-ToKeN": "bearer-value",
+    }
+    service = AuditService(session)
+    service.record_execution(
+        ExecutionReceipt(
+            status="completed",
+            raw={"nested": [sensitive_values, {"token": "ETH"}]},
+        ),
+        decision_id="decision-1",
+        tool_name="execute_transfer",
+        tool_schema={"type": "object"},
+        arguments={"request": sensitive_values, "asset": {"token": "ETH"}},
+    )
+    session.commit()
+
+    row = service.list_executions()[0]
+    for key, value in sensitive_values.items():
+        assert key not in row.sanitized_arguments_json
+        assert key not in row.raw_result_json
+        assert value not in row.sanitized_arguments_json
+        assert value not in row.raw_result_json
+    assert '"token":"ETH"' in row.sanitized_arguments_json
+    assert '"token":"ETH"' in row.raw_result_json
