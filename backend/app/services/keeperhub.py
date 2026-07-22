@@ -264,10 +264,9 @@ class KeeperHubAdapter:
             status=status,
             transaction_hash=payload.get("transactionHash", payload.get("transaction_hash")),
             transaction_link=payload.get("transactionLink", payload.get("transaction_link")),
-            gas_used_wei=str(
-                payload.get("gasUsedWei", payload.get("gas_used_wei", payload.get("gasEstimate", "")))
-            )
-            or None,
+            gas_used_wei=cls._optional_string(
+                payload, "gasUsedWei", "gas_used_wei", "gasEstimate"
+            ),
             raw=raw_evidence,
             error=error,
             retryable=bool(payload.get("retryable", False)),
@@ -280,6 +279,14 @@ class KeeperHubAdapter:
         return ExecutionReceipt(
             status="failed", raw=raw or {}, error=error, retryable=retryable
         )
+
+    @staticmethod
+    def _optional_string(payload: dict[str, Any], *keys: str) -> str | None:
+        for key in keys:
+            if key in payload:
+                value = payload[key]
+                return None if value is None else str(value)
+        return None
 
     @classmethod
     def _raw_evidence(cls, result: Any) -> dict[str, Any]:

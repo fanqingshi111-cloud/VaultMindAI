@@ -206,3 +206,16 @@ async def test_object_content_is_preserved_as_json_evidence_without_repr():
 
     assert receipt.raw["content"] == [{"type": "text", "text": "plain MCP failure"}]
     assert "TextBlock object" not in json.dumps(receipt.raw)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gas_field", ["gasUsedWei", "gas_used_wei", "gasEstimate"])
+async def test_explicit_null_gas_value_normalizes_to_none(gas_field: str):
+    fake = FakeSessionFactory(
+        tools=required_tools(),
+        results=[tool_success({"status": "simulated", gas_field: None})],
+    )
+
+    receipt = await (await ready_adapter(fake)).simulate(execution_request())
+
+    assert receipt.gas_used_wei is None
