@@ -118,11 +118,27 @@ def test_execution_request_supports_all_approved_kinds(kind):
         idempotency_key="decision-1",
         contract_address=None,
         function_name=None,
-        function_args=None,
+        function_args=["0x1111111111111111111111111111111111111111", "1000"],
         protocol_action=None,
     )
 
     assert request.kind == kind
+    assert request.function_args == [
+        "0x1111111111111111111111111111111111111111",
+        "1000",
+    ]
+
+
+def test_execution_request_rejects_named_function_arguments():
+    with pytest.raises(ValidationError):
+        ExecutionRequest(
+            kind="contract_call",
+            chain_id=11155111,
+            token="ETH",
+            amount="0.0001",
+            idempotency_key="decision-1",
+            function_args={"recipient": "0x1111111111111111111111111111111111111111"},
+        )
 
 
 def test_contracts_include_optional_context_and_execution_receipt_fields():
@@ -143,8 +159,9 @@ def test_contracts_include_optional_context_and_execution_receipt_fields():
     receipt = ExecutionReceipt(
         execution_id="exec-1",
         status="completed",
+        transaction_hash="0xabc123",
         transaction_link="https://example.test/tx/1",
-        gas_used_wei=21000,
+        gas_used_wei="21000",
         error=None,
         raw={"provider": "keeperhub"},
     )
@@ -153,6 +170,8 @@ def test_contracts_include_optional_context_and_execution_receipt_fields():
     assert portfolio.risk_profile == "MEDIUM"
     assert risk.blocked_reason == "Live execution disabled"
     assert receipt.execution_id == "exec-1"
+    assert receipt.model_dump(mode="json")["transaction_hash"] == "0xabc123"
     assert receipt.transaction_link == "https://example.test/tx/1"
-    assert receipt.gas_used_wei == 21000
+    assert receipt.gas_used_wei == "21000"
+    assert isinstance(receipt.gas_used_wei, str)
     assert receipt.error is None

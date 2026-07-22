@@ -71,15 +71,16 @@ class ExecutionRequest(ContractModel):
     idempotency_key: str
     contract_address: str | None = None
     function_name: str | None = None
-    function_args: dict[str, Any] | None = None
+    function_args: list[Any] | None = None
     protocol_action: str | None = None
 
 
 class ExecutionReceipt(ContractModel):
     execution_id: str | None = None
     status: Literal["simulated", "pending", "running", "completed", "failed"]
+    transaction_hash: str | None = None
     transaction_link: str | None = None
-    gas_used_wei: int | None = None
+    gas_used_wei: str | None = None
     error: str | None = None
     retryable: bool = False
     raw: dict[str, Any] = Field(default_factory=dict)
