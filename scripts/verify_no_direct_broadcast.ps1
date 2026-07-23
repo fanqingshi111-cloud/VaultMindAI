@@ -98,78 +98,15 @@ catch {
 }
 
 if ($simulationContent) {
-    if ($simulationContent -notmatch '"simulate"\s*:\s*True') {
-        $findings.Add("$simulationPath [missing-strict-simulate-true]")
+    $pythonCommands = @(Get-Command python -CommandType Application -ErrorAction SilentlyContinue)
+    if ($pythonCommands.Count -eq 0) {
+        $findings.Add("$simulationPath [python-command-unavailable]")
     }
-    if ($simulationContent -match '(?im)^\s*async\s+def\s+(?:(?:get|poll|fetch)_[A-Za-z_]*(?:status|execution)|(?:status|execution)_[A-Za-z_]*(?:poll|request))\s*\(|\bbroadcast\b') {
-        $findings.Add("$simulationPath [rest-status-or-broadcast-helper]")
-    }
-    if ($simulationContent -match '(?i)\b(?:requests|aiohttp|urllib(?:3)?|websockets|socket)\b') {
-        $findings.Add("$simulationPath [alternate-network-client]")
-    }
-
-    # A multiline-safe syntactic allowlist: the source may contain exactly one
-    # .post member reference and one httpx.AsyncClient construction. The sole
-    # post call must be the simulation body's exact client.post invocation.
-    $methodCalls = [regex]::Matches(
-        $simulationContent,
-        '(?is)\b(?<receiver>[A-Za-z_][A-Za-z0-9_\.]*)\s*\.\s*(?<method>post|get|put|patch|delete|request|send|stream)\s*\('
-    )
-    $httpCalls = @(
-        $methodCalls | Where-Object {
-            $_.Groups["method"].Value -ne "get" -or
-            $_.Groups["receiver"].Value -ne "payload"
+    else {
+        & $pythonCommands[0].Source "scripts/verify_simulation_ast.py" $simulationPath
+        if ($LASTEXITCODE -ne 0) {
+            $findings.Add("$simulationPath [ast-safety-check-failed]")
         }
-    )
-    $allowedSimulationCalls = [regex]::Matches(
-        $simulationContent,
-        '(?is)\bclient\s*\.\s*post\s*\(\s*url\s*,\s*json\s*=\s*body\s*,?\s*\)'
-    )
-    if ($httpCalls.Count -ne 1) {
-        $findings.Add("$simulationPath [unexpected-rest-http-call-count]")
-    }
-
-    $postMemberReferences = [regex]::Matches(
-        $simulationContent,
-        '(?is)\.\s*post\b'
-    )
-    if ($postMemberReferences.Count -ne 1) {
-        $findings.Add("$simulationPath [unexpected-post-member-reference-count]")
-    }
-
-    $asyncClientConstructions = [regex]::Matches(
-        $simulationContent,
-        '(?is)\bhttpx\s*\.\s*AsyncClient\s*\('
-    )
-    if ($asyncClientConstructions.Count -ne 1) {
-        $findings.Add("$simulationPath [unexpected-httpx-async-client-count]")
-    }
-
-    $allowedHttpxMembers = @(
-        "AsyncBaseTransport",
-        "AsyncClient",
-        "TimeoutException",
-        "ConnectError",
-        "HTTPError",
-        "Response"
-    )
-    $httpxMemberReferences = [regex]::Matches(
-        $simulationContent,
-        '(?is)\bhttpx\s*\.\s*(?<member>[A-Za-z_][A-Za-z0-9_]*)\b'
-    )
-    foreach ($httpxMemberReference in $httpxMemberReferences) {
-        $member = $httpxMemberReference.Groups["member"].Value
-        if ($allowedHttpxMembers -notcontains $member) {
-            $findings.Add("$simulationPath [unapproved-httpx-member-$member]")
-        }
-    }
-
-    if ($simulationContent -match '(?is)\b(?:getattr|setattr|__getattribute__)\s*\(') {
-        $findings.Add("$simulationPath [dynamic-attribute-access]")
-    }
-
-    if ($allowedSimulationCalls.Count -ne 1) {
-        $findings.Add("$simulationPath [rest-request-not-exact-client-post]")
     }
 }
 
