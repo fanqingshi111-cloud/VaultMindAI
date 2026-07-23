@@ -108,8 +108,9 @@ if ($simulationContent) {
         $findings.Add("$simulationPath [alternate-network-client]")
     }
 
-    # A multiline-safe allowlist: one and only one outbound HTTP method call is
-    # permitted, and it must be the simulation body's exact client.post call.
+    # A multiline-safe syntactic allowlist: the source may contain exactly one
+    # .post member reference and one httpx.AsyncClient construction. The sole
+    # post call must be the simulation body's exact client.post invocation.
     $methodCalls = [regex]::Matches(
         $simulationContent,
         '(?is)\b(?<receiver>[A-Za-z_][A-Za-z0-9_\.]*)\s*\.\s*(?<method>post|get|put|patch|delete|request|send|stream)\s*\('
@@ -127,6 +128,46 @@ if ($simulationContent) {
     if ($httpCalls.Count -ne 1) {
         $findings.Add("$simulationPath [unexpected-rest-http-call-count]")
     }
+
+    $postMemberReferences = [regex]::Matches(
+        $simulationContent,
+        '(?is)\.\s*post\b'
+    )
+    if ($postMemberReferences.Count -ne 1) {
+        $findings.Add("$simulationPath [unexpected-post-member-reference-count]")
+    }
+
+    $asyncClientConstructions = [regex]::Matches(
+        $simulationContent,
+        '(?is)\bhttpx\s*\.\s*AsyncClient\s*\('
+    )
+    if ($asyncClientConstructions.Count -ne 1) {
+        $findings.Add("$simulationPath [unexpected-httpx-async-client-count]")
+    }
+
+    $allowedHttpxMembers = @(
+        "AsyncBaseTransport",
+        "AsyncClient",
+        "TimeoutException",
+        "ConnectError",
+        "HTTPError",
+        "Response"
+    )
+    $httpxMemberReferences = [regex]::Matches(
+        $simulationContent,
+        '(?is)\bhttpx\s*\.\s*(?<member>[A-Za-z_][A-Za-z0-9_]*)\b'
+    )
+    foreach ($httpxMemberReference in $httpxMemberReferences) {
+        $member = $httpxMemberReference.Groups["member"].Value
+        if ($allowedHttpxMembers -notcontains $member) {
+            $findings.Add("$simulationPath [unapproved-httpx-member-$member]")
+        }
+    }
+
+    if ($simulationContent -match '(?is)\b(?:getattr|setattr|__getattribute__)\s*\(') {
+        $findings.Add("$simulationPath [dynamic-attribute-access]")
+    }
+
     if ($allowedSimulationCalls.Count -ne 1) {
         $findings.Add("$simulationPath [rest-request-not-exact-client-post]")
     }
