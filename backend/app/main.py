@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
+import json
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -70,6 +71,7 @@ class AuditEventResponse(BaseModel):
     event_type: str
     message: str
     decision_id: str | None
+    correlation_id: str | None
     created_at: datetime
 
 
@@ -101,7 +103,7 @@ class _Runtime:
 
 
 def _mcp_readiness(keeperhub: Any) -> McpReadinessResponse:
-    capabilities = getattr(keeperhub, "_capabilities", None)
+    capabilities = getattr(keeperhub, "capabilities", None)
     ready = bool(getattr(keeperhub, "is_ready", False))
     missing_tools = list(getattr(capabilities, "missing_tools", ()) or ())
     error = getattr(capabilities, "error", None)
@@ -110,6 +112,31 @@ def _mcp_readiness(keeperhub: Any) -> McpReadinessResponse:
         ready=ready,
         missing_tools=missing_tools,
         error=error if isinstance(error, str) else None,
+    )
+
+
+def _correlation_id(payload_json: str | None) -> str | None:
+    """Read only the correlation ID from already-sanitized audit evidence."""
+    if not payload_json:
+        return None
+    try:
+        payload = json.loads(payload_json)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    correlation_id = payload.get("correlation_id")
+    return correlation_id if isinstance(correlation_id, str) else None
+
+
+def _audit_event_response(event: AuditEvent) -> AuditEventResponse:
+    return AuditEventResponse(
+        id=event.id,
+        event_type=event.event_type,
+        message=event.message,
+        decision_id=event.decision_id,
+        correlation_id=_correlation_id(event.payload_json),
+        created_at=event.created_at,
     )
 
 
@@ -232,8 +259,11 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
         return runtime(request).audit.list_executions()
 
     @app.get("/audit", response_model=list[AuditEventResponse])
-    async def audit_events(request: Request) -> list[AuditEvent]:
-        return runtime(request).audit.list_events()
+    async def audit_events(request: Request) -> list[AuditEventResponse]:
+        return [
+            _audit_event_response(event)
+            for event in runtime(request).audit.list_events()
+        ]
 
     return app
 

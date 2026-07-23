@@ -74,6 +74,11 @@ class KeeperHubAdapter:
     def is_ready(self) -> bool:
         return self._capabilities is not None and self._capabilities.ready
 
+    @property
+    def capabilities(self) -> KeeperHubCapabilities | None:
+        """Expose the immutable discovery snapshot without mutable adapter state."""
+        return self._capabilities
+
     async def discover(self) -> KeeperHubCapabilities:
         self.documentation = None
         self._tool_schemas = {}

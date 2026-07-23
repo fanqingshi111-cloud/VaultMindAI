@@ -210,5 +210,11 @@ async def test_internal_errors_return_correlation_id_and_are_audited():
 
     assert response.status_code == 500
     assert response.json()["detail"] == "Internal server error"
-    assert response.json()["correlation_id"]
-    assert any(event["event_type"] == "HTTP_INTERNAL_ERROR" for event in audit.json())
+    correlation_id = response.json()["correlation_id"]
+    assert correlation_id
+    matching_events = [
+        event
+        for event in audit.json()
+        if event["event_type"] == "HTTP_INTERNAL_ERROR"
+    ]
+    assert matching_events[0]["correlation_id"] == correlation_id

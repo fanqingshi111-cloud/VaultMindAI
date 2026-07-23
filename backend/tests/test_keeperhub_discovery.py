@@ -1,4 +1,5 @@
 import json
+from dataclasses import FrozenInstanceError
 from hashlib import sha256
 
 import pytest
@@ -82,6 +83,19 @@ async def test_discovery_hashes_schema_and_accepts_boolean_simulation():
     assert adapter.is_ready is True
     assert adapter.documentation == {"content": "diagnostic docs"}
     assert factory.fake_session.calls == [("tools_documentation", {})]
+
+
+@pytest.mark.asyncio
+async def test_discovery_exposes_an_immutable_capabilities_snapshot():
+    adapter = KeeperHubAdapter(FakeSessionFactory(tools=required_tools()))
+
+    discovered = await adapter.discover()
+    snapshot = adapter.capabilities
+
+    assert snapshot == discovered
+    with pytest.raises(FrozenInstanceError):
+        snapshot.ready = False
+    assert adapter.is_ready is True
 
 
 @pytest.mark.asyncio
