@@ -1,0 +1,347 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+
+from app.config import Settings
+from app.schemas import (
+    AgentDecision,
+    AnalyzeRequest,
+    ExecuteAgentRequest,
+    ExecutionReceipt,
+    MarketSnapshot,
+    PortfolioState,
+    RiskEvaluation,
+)
+from app.services.orchestrator import TreasuryOrchestrator
+
+
+@dataclass
+class Call:
+    name: str
+    payload: object | None = None
+
+
+class FakePortfolio:
+    def get_state(self, risk_profile: str) -> PortfolioState:
+        return PortfolioState(
+            vault_id="vault-1",
+            base_asset="ETH",
+            total_balance=Decimal("1"),
+            available_balance=Decimal("0.8"),
+            reserved_balance=Decimal("0.2"),
+            risk_profile=risk_profile,
+        )
+
+
+class FakeMarket:
+    def get_snapshot(self) -> MarketSnapshot:
+        return MarketSnapshot(timestamp=datetime.now(timezone.utc))
+
+
+class FakeAgent:
+    def __init__(self, decision: AgentDecision) -> None:
+        self.decision = decision
+
+    async def decide(self, portfolio, market, objective: str) -> AgentDecision:
+        return self.decision
+
+
+class FakeRisk:
+    def __init__(self, allowed: bool) -> None:
+        self.allowed = allowed
+
+    def evaluate(self, decision: AgentDecision, portfolio: PortfolioState) -> RiskEvaluation:
+        return RiskEvaluation(
+            decision_id=decision.id,
+            allowed=self.allowed,
+            blocked_reason=None if self.allowed else "risk policy rejected the decision",
+        )
+
+
+class FakeAudit:
+    def __init__(self) -> None:
+        self.decisions: list[AgentDecision] = []
+        self.risks: list[RiskEvaluation] = []
+        self.executions: list[SimpleNamespace] = []
+        self.event_types: list[str] = []
+        self._session = SimpleNamespace(commit=self._commit)
+        self.commits = 0
+
+    def _commit(self) -> None:
+        self.commits += 1
+
+    def record_decision(self, decision: AgentDecision) -> None:
+        self.decisions.append(decision)
+
+    def record_risk(self, risk: RiskEvaluation) -> None:
+        self.risks.append(risk)
+
+    def record_execution(self, receipt: ExecutionReceipt, **kwargs) -> None:
+        self.executions.append(SimpleNamespace(receipt=receipt, **kwargs))
+
+    def record_event(self, event_type: str, message: str, **kwargs) -> None:
+        self.event_types.append(event_type)
+
+
+class FakeKeeperHub:
+    def __init__(
+        self,
+        simulation: ExecutionReceipt,
+        execution: ExecutionReceipt | None = None,
+        statuses: list[ExecutionReceipt] | None = None,
+    ) -> None:
+        self.simulation = simulation
+        self.execution = execution or ExecutionReceipt(status="pending", execution_id="direct-1")
+        self.statuses = list(statuses or [])
+        self.calls: list[Call] = []
+
+    async def simulate(self, request) -> ExecutionReceipt:
+        self.calls.append(Call("simulate", request))
+        return self.simulation
+
+    async def execute(self, request) -> ExecutionReceipt:
+        self.calls.append(Call("execute", request))
+        return self.execution
+
+    async def get_status(self, execution_id: str) -> ExecutionReceipt:
+        self.calls.append(Call("get_status", execution_id))
+        return self.statuses.pop(0) if self.statuses else ExecutionReceipt(
+            status="running", execution_id=execution_id
+        )
+
+
+async def no_sleep(_: float) -> None:
+    return None
+
+
+def safe_decision() -> AgentDecision:
+    return AgentDecision(
+        id="decision-1",
+        action="TRANSFER",
+        amount=Decimal("0.1"),
+        token="ETH",
+        target="demo",
+        target_address="0xrecipient",
+        chain_id=11155111,
+        reason="approved test transfer",
+        confidence=0.9,
+        requires_execution=True,
+    )
+
+
+def unsafe_decision() -> AgentDecision:
+    return safe_decision().model_copy(update={"id": "decision-unsafe"})
+
+
+def simulated_receipt() -> ExecutionReceipt:
+    return ExecutionReceipt(status="simulated", raw={"structuredContent": {"ok": True}})
+
+
+def pending_receipt(execution_id: str) -> ExecutionReceipt:
+    return ExecutionReceipt(status="pending", execution_id=execution_id)
+
+
+def running_receipt(execution_id: str) -> ExecutionReceipt:
+    return ExecutionReceipt(status="running", execution_id=execution_id)
+
+
+def completed_receipt(execution_id: str, transaction_hash: str) -> ExecutionReceipt:
+    return ExecutionReceipt(
+        status="completed", execution_id=execution_id, transaction_hash=transaction_hash
+    )
+
+
+def orchestrator_harness(
+    *,
+    decision: AgentDecision | None = None,
+    risk_allowed: bool = True,
+    server_live: bool = False,
+    simulation: ExecutionReceipt | None = None,
+    execution: ExecutionReceipt | None = None,
+    statuses: list[ExecutionReceipt] | None = None,
+    timeout_seconds: float = 30.0,
+    clock=None,
+):
+    audit = FakeAudit()
+    keeperhub = FakeKeeperHub(simulation or simulated_receipt(), execution, statuses)
+    settings = Settings(
+        demo_recipient_address="0xrecipient",
+        keeperhub_live_enabled=server_live,
+        keeperhub_poll_timeout_seconds=timeout_seconds,
+    )
+    return SimpleNamespace(
+        audit=audit,
+        keeperhub=keeperhub,
+        orchestrator=TreasuryOrchestrator(
+            portfolio=FakePortfolio(),
+            market=FakeMarket(),
+            agent=FakeAgent(decision or safe_decision()),
+            risk=FakeRisk(risk_allowed),
+            audit=audit,
+            keeperhub=keeperhub,
+            settings=settings,
+            sleep=no_sleep,
+            clock=clock,
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_analyze_persists_one_decision_and_its_risk_preview():
+    harness = orchestrator_harness()
+
+    result = await harness.orchestrator.analyze(
+        AnalyzeRequest(risk_profile="MEDIUM", objective="test the route")
+    )
+
+    assert result.decision.id == "decision-1"
+    assert result.risk_preview.decision_id == "decision-1"
+    assert harness.audit.decisions == [result.decision]
+    assert harness.audit.risks == [result.risk_preview]
+    assert harness.audit.commits >= 2
+
+
+@pytest.mark.asyncio
+async def test_blocked_decision_never_calls_keeperhub():
+    harness = orchestrator_harness(decision=unsafe_decision(), risk_allowed=False)
+
+    result = await harness.orchestrator.execute(ExecuteAgentRequest(mode="simulate"))
+
+    assert result.outcome == "blocked"
+    assert harness.keeperhub.calls == []
+    assert "RISK_CHECK_BLOCKED" in harness.audit.event_types
+
+
+@pytest.mark.asyncio
+async def test_hold_never_calls_keeperhub():
+    harness = orchestrator_harness(
+        decision=safe_decision().model_copy(
+            update={"action": "HOLD", "requires_execution": False, "amount": Decimal("0")}
+        )
+    )
+
+    result = await harness.orchestrator.execute(ExecuteAgentRequest(mode="simulate"))
+
+    assert result.outcome == "held"
+    assert harness.keeperhub.calls == []
+    assert "DECISION_HELD" in harness.audit.event_types
+
+
+@pytest.mark.asyncio
+async def test_simulated_only_path_records_mcp_evidence():
+    harness = orchestrator_harness(simulation=simulated_receipt())
+
+    result = await harness.orchestrator.execute(ExecuteAgentRequest(mode="simulate"))
+
+    assert result.outcome == "simulated_only"
+    assert [call.name for call in harness.keeperhub.calls] == ["simulate"]
+    assert harness.keeperhub.calls[0].payload.idempotency_key == "decision-1"
+    assert harness.audit.executions[-1].tool_name == "execute_transfer"
+    assert "KEEPERHUB_SIMULATION_PASSED" in harness.audit.event_types
+
+
+@pytest.mark.parametrize(
+    ("server_live", "mode", "confirmed"),
+    [(False, "live", True), (True, "live", False), (True, "simulate", True)],
+)
+@pytest.mark.asyncio
+async def test_live_requires_all_three_gates(server_live, mode, confirmed):
+    harness = orchestrator_harness(server_live=server_live, simulation=simulated_receipt())
+
+    result = await harness.orchestrator.execute(
+        ExecuteAgentRequest(mode=mode, confirm_live_execution=confirmed)
+    )
+
+    assert result.outcome == "simulated_only"
+    assert "execute" not in [call.name for call in harness.keeperhub.calls]
+
+
+@pytest.mark.asyncio
+async def test_live_execution_polls_to_completed():
+    harness = orchestrator_harness(
+        server_live=True,
+        simulation=simulated_receipt(),
+        execution=pending_receipt("direct-1"),
+        statuses=[running_receipt("direct-1"), completed_receipt("direct-1", "0xabc")],
+    )
+
+    result = await harness.orchestrator.execute(
+        ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+    )
+
+    assert result.outcome == "completed"
+    assert result.execution_receipt.transaction_hash == "0xabc"
+    assert "KEEPERHUB_EXECUTION_CONFIRMED" in harness.audit.event_types
+    assert [call.name for call in harness.keeperhub.calls] == [
+        "simulate",
+        "execute",
+        "get_status",
+        "get_status",
+    ]
+    assert [entry.tool_name for entry in harness.audit.executions] == [
+        "execute_transfer",
+        "execute_transfer",
+        "get_direct_execution_status",
+        "get_direct_execution_status",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_poll_timeout_preserves_last_pending_state_and_is_retryable():
+    moments = iter([0.0, 0.0, 2.0])
+    harness = orchestrator_harness(
+        server_live=True,
+        execution=pending_receipt("direct-1"),
+        statuses=[running_receipt("direct-1")],
+        timeout_seconds=1.0,
+        clock=lambda: next(moments),
+    )
+
+    result = await harness.orchestrator.execute(
+        ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+    )
+
+    assert result.outcome == "running"
+    assert result.execution_receipt.status == "running"
+    assert result.execution_receipt.retryable is True
+    assert result.execution_receipt.error == "KeeperHub status polling timed out"
+    assert [call.name for call in harness.keeperhub.calls].count("execute") == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_live_runs_submit_a_decision_only_once():
+    class BlockingKeeperHub(FakeKeeperHub):
+        def __init__(self) -> None:
+            super().__init__(simulated_receipt(), completed_receipt("direct-1", "0xabc"))
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def execute(self, request) -> ExecutionReceipt:
+            self.calls.append(Call("execute", request))
+            self.started.set()
+            await self.release.wait()
+            return self.execution
+
+    harness = orchestrator_harness(server_live=True)
+    keeperhub = BlockingKeeperHub()
+    harness.orchestrator._keeperhub = keeperhub
+    first = asyncio.create_task(
+        harness.orchestrator.execute(ExecuteAgentRequest(mode="live", confirm_live_execution=True))
+    )
+    await keeperhub.started.wait()
+    second = asyncio.create_task(
+        harness.orchestrator.execute(ExecuteAgentRequest(mode="live", confirm_live_execution=True))
+    )
+    keeperhub.release.set()
+
+    first_result, second_result = await asyncio.gather(first, second)
+
+    assert [call.name for call in keeperhub.calls].count("execute") == 1
+    assert {first_result.outcome, second_result.outcome} == {"completed", "simulated_only"}
+    assert "KEEPERHUB_LIVE_DUPLICATE_BLOCKED" in harness.audit.event_types
