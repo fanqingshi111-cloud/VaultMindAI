@@ -40,6 +40,7 @@ class TreasuryOrchestrator:
         agent: Any,
         risk: Any,
         audit: Any,
+        simulator: Any,
         keeperhub: Any,
         settings: Settings,
         sleep: Sleep = asyncio.sleep,
@@ -50,6 +51,7 @@ class TreasuryOrchestrator:
         self._agent = agent
         self._risk = risk
         self._audit = audit
+        self._simulator = simulator
         self._keeperhub = keeperhub
         self._settings = settings
         self._sleep = sleep
@@ -124,47 +126,92 @@ class TreasuryOrchestrator:
             return self._response("blocked", decision, risk_evaluation)
 
         execution_request = self._execution_request(decision)
-        try:
-            transfer_schema = self._keeperhub.get_tool_schema("execute_transfer")
-        except ValueError:
-            failed = ExecutionReceipt(
-                status="failed", error="KeeperHub execution schema is unavailable"
+        simulation_schema = self._simulator.contract_schema
+        self._record_event(
+            "KEEPERHUB_REST_SIMULATION_STARTED",
+            "KeeperHub REST dry-run is starting.",
+            decision_id=decision.id,
+        )
+        simulation = await self._simulator.simulate(execution_request)
+        self._record_execution(
+            simulation,
+            decision,
+            expected_transport="keeperhub_rest",
+            expected_operation="execute_transfer_simulation",
+            tool_schema=simulation_schema,
+        )
+        if simulation.status != "simulated":
+            self._record_event(
+                "KEEPERHUB_REST_SIMULATION_FAILED",
+                "KeeperHub REST dry-run failed.",
+                decision_id=decision.id,
+            )
+            return self._response("failed", decision, risk_evaluation, simulation)
+        if simulation.gas_estimate is None:
+            failed = simulation.model_copy(
+                update={
+                    "status": "failed",
+                    "error": "KeeperHub REST simulation is incomplete",
+                }
             )
             self._record_event(
-                "KEEPERHUB_SIMULATION_FAILED",
-                "KeeperHub simulation could not start because its schema is unavailable.",
+                "KEEPERHUB_REST_SIMULATION_FAILED",
+                "KeeperHub REST dry-run did not provide a gas estimate.",
                 decision_id=decision.id,
             )
             return self._response("failed", decision, risk_evaluation, failed)
         self._record_event(
-            "KEEPERHUB_SIMULATION_STARTED",
-            "KeeperHub simulation is starting.",
-            decision_id=decision.id,
-        )
-        simulation = await self._keeperhub.simulate(execution_request)
-        self._record_execution(
-            simulation,
-            decision,
-            expected_transport="mcp",
-            expected_operation="execute_transfer",
-            tool_schema=transfer_schema,
-        )
-        if simulation.status == "failed":
-            self._record_event(
-                "KEEPERHUB_SIMULATION_FAILED",
-                "KeeperHub simulation failed.",
-                decision_id=decision.id,
-            )
-            return self._response("failed", decision, risk_evaluation, simulation)
-        self._record_event(
-            "KEEPERHUB_SIMULATION_PASSED",
-            "KeeperHub simulation completed before any live submission.",
+            "KEEPERHUB_REST_SIMULATION_PASSED",
+            "KeeperHub REST dry-run completed before any live submission.",
             decision_id=decision.id,
         )
 
         if not self._live_gates_are_open(request):
             return self._response("simulated_only", decision, risk_evaluation, simulation)
 
+        try:
+            sender = await self._keeperhub.resolve_live_sender()
+        except Exception:
+            sender = None
+        if (
+            sender is None
+            or not sender.approved
+            or simulation.sender_address is None
+            or sender.address is None
+            or sender.address.lower() != simulation.sender_address.lower()
+        ):
+            failed = simulation.model_copy(
+                update={
+                    "status": "failed",
+                    "error": "KeeperHub live sender preflight failed",
+                }
+            )
+            self._record_event(
+                "KEEPERHUB_SENDER_PREFLIGHT_BLOCKED",
+                "KeeperHub sender preflight blocked live execution.",
+                decision_id=decision.id,
+            )
+            return self._response("failed", decision, risk_evaluation, failed)
+        self._record_event(
+            "KEEPERHUB_SENDER_PREFLIGHT_PASSED",
+            "KeeperHub sender preflight approved live execution.",
+            decision_id=decision.id,
+        )
+        try:
+            transfer_schema = self._keeperhub.get_tool_schema("execute_transfer")
+        except ValueError:
+            failed = simulation.model_copy(
+                update={
+                    "status": "failed",
+                    "error": "KeeperHub execution schema is unavailable",
+                }
+            )
+            self._record_event(
+                "KEEPERHUB_LIVE_SCHEMA_UNAVAILABLE",
+                "KeeperHub live execution schema is unavailable.",
+                decision_id=decision.id,
+            )
+            return self._response("failed", decision, risk_evaluation, failed)
         live_receipt = await self._submit_live_once(
             decision, execution_request, simulation, transfer_schema
         )

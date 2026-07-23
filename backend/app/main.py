@@ -35,6 +35,7 @@ from app.services.mcp_client import McpSessionFactory
 from app.services.orchestrator import ConfirmedDecisionUnavailable, TreasuryOrchestrator
 from app.services.portfolio import PortfolioService
 from app.services.risk import RiskEngine
+from app.services.simulation import KeeperHubSimulationClient
 
 
 class McpReadinessResponse(BaseModel):
@@ -93,6 +94,7 @@ class ApiDependencies:
     market: Any | None = None
     agent: Any | None = None
     risk: Any | None = None
+    simulator: Any | None = None
     keeperhub: Any | None = None
 
 
@@ -102,6 +104,7 @@ class _Runtime:
     portfolio: Any
     market: Any
     audit: AuditService
+    simulator: Any
     keeperhub: Any
     orchestrator: TreasuryOrchestrator
 
@@ -174,6 +177,7 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
             openai_client=None, recipient_address=settings.demo_recipient_address
         )
         risk = dependencies.risk or RiskEngine(settings)
+        simulator = dependencies.simulator or KeeperHubSimulationClient(settings)
         keeperhub = dependencies.keeperhub or KeeperHubAdapter(McpSessionFactory(settings))
         discover = getattr(keeperhub, "discover", None)
         if callable(discover):
@@ -184,6 +188,7 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
             agent=agent,
             risk=risk,
             audit=audit,
+            simulator=simulator,
             keeperhub=keeperhub,
             settings=settings,
         )
@@ -192,6 +197,7 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
             portfolio=portfolio,
             market=market,
             audit=audit,
+            simulator=simulator,
             keeperhub=keeperhub,
             orchestrator=orchestrator,
         )

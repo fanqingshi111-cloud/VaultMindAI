@@ -7,17 +7,19 @@ import pytest
 from app.config import Settings
 from app.database import make_engine
 from app.schemas import AgentDecision, ExecutionReceipt
-from app.services.keeperhub import REQUIRED_TOOLS
+from app.services.keeperhub import REQUIRED_TOOLS, SenderEvidence
+from app.services.simulation import REST_SIMULATION_CONTRACT
 
 
 pytestmark = pytest.mark.asyncio
 
+SENDER = "0x2222222222222222222222222222222222222222"
+
 
 class FakeKeeperHub:
-    def __init__(self, simulation: ExecutionReceipt | None = None) -> None:
+    def __init__(self) -> None:
         self.is_ready = True
         self.calls: list[str] = []
-        self.simulation = simulation or ExecutionReceipt(status="simulated")
         self.schemas = {
             "execute_transfer": {"type": "object", "properties": {}},
             "get_direct_execution_status": {"type": "object", "properties": {}},
@@ -26,19 +28,9 @@ class FakeKeeperHub:
     def get_tool_schema(self, name: str) -> dict:
         return self.schemas[name]
 
-    async def simulate(self, request) -> ExecutionReceipt:
-        self.calls.append("simulate")
-        return self.simulation.model_copy(
-            update={
-                "raw": {
-                    "invocation": {
-                        "transport": "mcp",
-                        "operation": "execute_transfer",
-                        "arguments": {"simulate": True},
-                    }
-                }
-            }
-        )
+    async def resolve_live_sender(self) -> SenderEvidence:
+        self.calls.append("resolve_live_sender")
+        return SenderEvidence(address=SENDER, integration_type="web3")
 
     async def execute(self, request) -> ExecutionReceipt:
         self.calls.append("execute")
@@ -47,6 +39,34 @@ class FakeKeeperHub:
     async def get_status(self, execution_id: str) -> ExecutionReceipt:
         self.calls.append("get_status")
         return ExecutionReceipt(status="completed", execution_id=execution_id)
+
+
+class FakeSimulator:
+    contract_schema = REST_SIMULATION_CONTRACT
+
+    def __init__(self, receipt: ExecutionReceipt | None = None) -> None:
+        self.calls: list[str] = []
+        self.receipt = receipt or ExecutionReceipt(
+            status="simulated",
+            gas_estimate="21000",
+            sender_address=SENDER,
+            raw={
+                "invocation": {
+                    "transport": "keeperhub_rest",
+                    "operation": "execute_transfer_simulation",
+                    "arguments": {
+                        "chainId": "11155111",
+                        "recipientAddress": "0xrecipient",
+                        "amount": "0.0001",
+                        "simulate": True,
+                    },
+                }
+            },
+        )
+
+    async def simulate(self, request) -> ExecutionReceipt:
+        self.calls.append("simulate")
+        return self.receipt
 
 
 class StaticAgent:
@@ -78,7 +98,9 @@ def transfer_decision() -> AgentDecision:
 
 
 @asynccontextmanager
-async def make_client(*, agent=None, keeperhub=None, portfolio=None, live_enabled=False):
+async def make_client(
+    *, agent=None, keeperhub=None, simulator=None, portfolio=None, live_enabled=False
+):
     from app.main import ApiDependencies, create_app
 
     settings = Settings(
@@ -93,6 +115,7 @@ async def make_client(*, agent=None, keeperhub=None, portfolio=None, live_enable
             engine=make_engine(settings.database_url),
             portfolio=portfolio,
             agent=agent or StaticAgent(transfer_decision()),
+            simulator=simulator or FakeSimulator(),
             keeperhub=keeperhub or FakeKeeperHub(),
         ),
     )
@@ -122,6 +145,29 @@ async def test_health_exposes_explicit_live_execution_gate():
     assert response.json()["live_enabled"] is True
 
 
+async def test_runtime_injects_the_explicit_rest_simulator_into_orchestrator():
+    from app.main import ApiDependencies, create_app
+
+    settings = Settings(
+        database_url="sqlite://",
+        demo_recipient_address="0xrecipient",
+        keeperhub_api_key="test-api-key",
+    )
+    simulator = FakeSimulator()
+    app = create_app(
+        settings,
+        ApiDependencies(
+            engine=make_engine(settings.database_url),
+            simulator=simulator,
+            keeperhub=FakeKeeperHub(),
+        ),
+    )
+
+    async with app.router.lifespan_context(app):
+        assert app.state.runtime.simulator is simulator
+        assert app.state.runtime.orchestrator._simulator is simulator
+
+
 async def test_analyze_returns_decision_and_risk_preview():
     async with make_client() as client:
         response = await client.post(
@@ -146,8 +192,8 @@ async def test_execute_defaults_to_simulation_and_persists_correlated_records():
     assert response.json()["outcome"] == "simulated_only"
     assert executions.status_code == 200
     assert executions.json()[0]["decision_id"] == "api-decision"
-    assert executions.json()[0]["transport"] == "mcp"
-    assert executions.json()[0]["tool_name"] == "execute_transfer"
+    assert executions.json()[0]["transport"] == "keeperhub_rest"
+    assert executions.json()[0]["tool_name"] == "execute_transfer_simulation"
     assert len(executions.json()[0]["tool_schema_hash"]) == 64
     assert executions.json()[0]["transaction_link"] is None
     assert executions.json()[0]["gas_used_wei"] is None
@@ -168,9 +214,13 @@ async def test_blocked_execution_never_calls_keeperhub():
 
 
 async def test_simulation_failure_is_returned_truthfully_and_persisted():
-    keeperhub = FakeKeeperHub(ExecutionReceipt(status="failed", error="simulation rejected"))
+    simulator = FakeSimulator(
+        FakeSimulator().receipt.model_copy(
+            update={"status": "failed", "error": "simulation rejected"}
+        )
+    )
 
-    async with make_client(keeperhub=keeperhub) as client:
+    async with make_client(simulator=simulator) as client:
         response = await client.post("/agent/execute", json={"mode": "simulate"})
         executions = await client.get("/executions")
 
@@ -189,18 +239,25 @@ async def test_simulation_failure_is_returned_truthfully_and_persisted():
 )
 async def test_live_execution_requires_all_three_gates(live_enabled, payload):
     keeperhub = FakeKeeperHub()
+    simulator = FakeSimulator()
 
-    async with make_client(keeperhub=keeperhub, live_enabled=live_enabled) as client:
+    async with make_client(
+        keeperhub=keeperhub, simulator=simulator, live_enabled=live_enabled
+    ) as client:
         response = await client.post("/agent/execute", json=payload)
 
     assert response.status_code == 200
     assert response.json()["outcome"] == "simulated_only"
-    assert keeperhub.calls == ["simulate"]
+    assert simulator.calls == ["simulate"]
+    assert keeperhub.calls == []
 
 
 async def test_live_disabled_simulates_a_valid_confirmed_decision_without_submission():
     keeperhub = FakeKeeperHub()
-    async with make_client(keeperhub=keeperhub, live_enabled=False) as client:
+    simulator = FakeSimulator()
+    async with make_client(
+        keeperhub=keeperhub, simulator=simulator, live_enabled=False
+    ) as client:
         analyzed = await client.post(
             "/agent/analyze",
             json={"risk_profile": "MEDIUM", "objective": "Confirm simulation only"},
@@ -216,7 +273,8 @@ async def test_live_disabled_simulates_a_valid_confirmed_decision_without_submis
 
     assert response.status_code == 200
     assert response.json()["outcome"] == "simulated_only"
-    assert keeperhub.calls == ["simulate"]
+    assert simulator.calls == ["simulate"]
+    assert keeperhub.calls == []
 
 
 async def test_execute_returns_safe_503_when_mcp_is_not_ready():
@@ -267,7 +325,7 @@ async def test_live_executes_the_exact_decision_returned_by_analyze():
     assert executed.status_code == 200
     assert executed.json()["decision"]["id"] == decision_id
     assert executed.json()["outcome"] == "completed"
-    assert keeperhub.calls == ["simulate", "execute"]
+    assert keeperhub.calls == ["resolve_live_sender", "execute"]
 
 
 @pytest.mark.parametrize("live_enabled", [False, True])

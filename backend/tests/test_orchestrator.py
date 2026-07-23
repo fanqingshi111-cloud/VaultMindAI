@@ -24,7 +24,8 @@ from app.schemas import (
 )
 from app.services.orchestrator import TreasuryOrchestrator
 from app.services.audit import AuditService
-from app.services.keeperhub import KeeperHubAdapter
+from app.services.keeperhub import KeeperHubAdapter, SenderEvidence
+from app.services.simulation import REST_SIMULATION_CONTRACT
 from tests.fakes import FakeSessionFactory, FakeTool
 
 
@@ -117,11 +118,12 @@ class FakeAudit:
 class FakeKeeperHub:
     def __init__(
         self,
-        simulation: ExecutionReceipt,
+        *,
+        sender: SenderEvidence | None = None,
         execution: ExecutionReceipt | None = None,
         statuses: list[ExecutionReceipt] | None = None,
     ) -> None:
-        self.simulation = simulation
+        self.sender = sender or SenderEvidence(address=SENDER, integration_type="web3")
         self.execution = execution or ExecutionReceipt(status="pending", execution_id="direct-1")
         self.statuses = list(statuses or [])
         self.calls: list[Call] = []
@@ -165,9 +167,13 @@ class FakeKeeperHub:
             }
         )
 
-    async def simulate(self, request) -> ExecutionReceipt:
-        self.calls.append(Call("simulate", request))
-        return self.simulation
+    @property
+    def live_calls(self) -> list[Call]:
+        return self.calls
+
+    async def resolve_live_sender(self) -> SenderEvidence:
+        self.calls.append(Call("resolve_live_sender"))
+        return self.sender
 
     async def execute(self, request) -> ExecutionReceipt:
         self.calls.append(Call("execute", request))
@@ -196,6 +202,18 @@ class FakeKeeperHub:
         )
 
 
+class FakeSimulator:
+    contract_schema = REST_SIMULATION_CONTRACT
+
+    def __init__(self, simulation: ExecutionReceipt) -> None:
+        self.simulation = simulation
+        self.calls: list[Call] = []
+
+    async def simulate(self, request) -> ExecutionReceipt:
+        self.calls.append(Call("simulate", request))
+        return self.simulation
+
+
 async def no_sleep(_: float) -> None:
     return None
 
@@ -219,8 +237,30 @@ def unsafe_decision() -> AgentDecision:
     return safe_decision().model_copy(update={"id": "decision-unsafe"})
 
 
-def simulated_receipt() -> ExecutionReceipt:
-    return ExecutionReceipt(status="simulated", raw={"structuredContent": {"ok": True}})
+SENDER = "0x2222222222222222222222222222222222222222"
+
+
+def simulated_receipt(
+    *, sender_address: str | None = SENDER, gas_estimate: str | None = "21000"
+) -> ExecutionReceipt:
+    return ExecutionReceipt(
+        status="simulated",
+        sender_address=sender_address,
+        gas_estimate=gas_estimate,
+        raw={
+            "structuredContent": {"ok": True},
+            "invocation": {
+                "transport": "keeperhub_rest",
+                "operation": "execute_transfer_simulation",
+                "arguments": {
+                    "chainId": "11155111",
+                    "recipientAddress": "0xrecipient",
+                    "amount": "0.1",
+                    "simulate": True,
+                },
+            },
+        },
+    )
 
 
 def pending_receipt(execution_id: str) -> ExecutionReceipt:
@@ -250,9 +290,11 @@ def orchestrator_harness(
     sleep=no_sleep,
     audit=None,
     keeperhub=None,
+    simulator=None,
 ):
     audit = audit or FakeAudit()
-    keeperhub = keeperhub or FakeKeeperHub(simulation or simulated_receipt(), execution, statuses)
+    simulator = simulator or FakeSimulator(simulation or simulated_receipt())
+    keeperhub = keeperhub or FakeKeeperHub(execution=execution, statuses=statuses)
     settings = Settings(
         demo_recipient_address="0xrecipient",
         keeperhub_live_enabled=server_live,
@@ -261,6 +303,7 @@ def orchestrator_harness(
     return SimpleNamespace(
         audit=audit,
         keeperhub=keeperhub,
+        simulator=simulator,
         orchestrator=TreasuryOrchestrator(
             portfolio=FakePortfolio(),
             market=FakeMarket(),
@@ -268,6 +311,7 @@ def orchestrator_harness(
             risk=FakeRisk(risk_allowed),
             audit=audit,
             keeperhub=keeperhub,
+            simulator=simulator,
             settings=settings,
             sleep=sleep,
             clock=clock,
@@ -347,25 +391,94 @@ async def test_simulated_only_path_does_not_fabricate_mcp_evidence():
     result = await harness.orchestrator.execute(ExecuteAgentRequest(mode="simulate"))
 
     assert result.outcome == "simulated_only"
-    assert [call.name for call in harness.keeperhub.calls] == ["simulate"]
-    assert harness.keeperhub.calls[0].payload.idempotency_key == "decision-1"
-    assert harness.audit.executions == []
-    assert "KEEPERHUB_SIMULATION_PASSED" in harness.audit.event_types
+    assert [call.name for call in harness.simulator.calls] == ["simulate"]
+    assert harness.simulator.calls[0].payload.idempotency_key == "decision-1"
+    assert harness.keeperhub.live_calls == []
+    assert [entry.transport for entry in harness.audit.executions] == ["keeperhub_rest"]
+    assert "KEEPERHUB_REST_SIMULATION_PASSED" in harness.audit.event_types
 
 
 @pytest.mark.asyncio
-async def test_unavailable_transfer_schema_fails_closed_without_mcp_or_execution_hash():
-    harness = orchestrator_harness()
-    harness.keeperhub.unavailable_schemas.add("execute_transfer")
+async def test_missing_simulation_gas_estimate_fails_closed_before_sender_or_mcp():
+    harness = orchestrator_harness(simulation=simulated_receipt(gas_estimate=None))
 
     result = await harness.orchestrator.execute(ExecuteAgentRequest(mode="simulate"))
 
     assert result.outcome == "failed"
     assert result.execution_receipt.status == "failed"
-    assert result.execution_receipt.error == "KeeperHub execution schema is unavailable"
+    assert result.execution_receipt.error == "KeeperHub REST simulation is incomplete"
     assert harness.keeperhub.calls == []
-    assert harness.audit.executions == []
-    assert "KEEPERHUB_SIMULATION_FAILED" in harness.audit.event_types
+    assert "KEEPERHUB_REST_SIMULATION_FAILED" in harness.audit.event_types
+
+
+@pytest.mark.asyncio
+async def test_failed_rest_simulation_stops_before_sender_or_mcp():
+    harness = orchestrator_harness(
+        simulation=ExecutionReceipt(status="failed", error="dry-run rejected")
+    )
+
+    result = await harness.orchestrator.execute(ExecuteAgentRequest(mode="simulate"))
+
+    assert result.outcome == "failed"
+    assert [call.name for call in harness.simulator.calls] == ["simulate"]
+    assert harness.keeperhub.calls == []
+    assert "KEEPERHUB_REST_SIMULATION_FAILED" in harness.audit.event_types
+
+
+@pytest.mark.parametrize(
+    "sender",
+    [
+        SenderEvidence(error="wallet unavailable"),
+        SenderEvidence(address=SENDER, integration_type="web3", safe_sender=True),
+    ],
+    ids=["unapproved", "safe_sender"],
+)
+@pytest.mark.asyncio
+async def test_unapproved_live_sender_fails_closed_without_mcp_execute(sender):
+    harness = orchestrator_harness(
+        server_live=True,
+        keeperhub=FakeKeeperHub(sender=sender),
+    )
+    confirmed_decision_id = approve_decision(harness)
+
+    result = await harness.orchestrator.execute(
+        ExecuteAgentRequest(
+            mode="live",
+            confirm_live_execution=True,
+            confirmed_decision_id=confirmed_decision_id,
+        )
+    )
+
+    assert result.outcome == "failed"
+    assert result.execution_receipt.error == "KeeperHub live sender preflight failed"
+    assert [call.name for call in harness.keeperhub.calls] == ["resolve_live_sender"]
+    assert "KEEPERHUB_SENDER_PREFLIGHT_BLOCKED" in harness.audit.event_types
+
+
+@pytest.mark.asyncio
+async def test_sender_mismatch_fails_closed_without_mcp_execute():
+    harness = orchestrator_harness(
+        server_live=True,
+        simulation=simulated_receipt(sender_address=SENDER),
+        keeperhub=FakeKeeperHub(
+            sender=SenderEvidence(
+                address="0x3333333333333333333333333333333333333333",
+                integration_type="web3",
+            )
+        ),
+    )
+    confirmed_decision_id = approve_decision(harness)
+
+    result = await harness.orchestrator.execute(
+        ExecuteAgentRequest(
+            mode="live",
+            confirm_live_execution=True,
+            confirmed_decision_id=confirmed_decision_id,
+        )
+    )
+
+    assert result.outcome == "failed"
+    assert [call.name for call in harness.keeperhub.calls] == ["resolve_live_sender"]
 
 
 @pytest.mark.asyncio
@@ -416,8 +529,9 @@ async def test_audit_events_record_snapshot_then_simulation_then_submission():
     assert [event.event_type for event in harness.audit.events] == [
         "CONFIRMED_DECISION_LOADED",
         "RISK_CHECK_PASSED",
-        "KEEPERHUB_SIMULATION_STARTED",
-        "KEEPERHUB_SIMULATION_PASSED",
+        "KEEPERHUB_REST_SIMULATION_STARTED",
+        "KEEPERHUB_REST_SIMULATION_PASSED",
+        "KEEPERHUB_SENDER_PREFLIGHT_PASSED",
         "KEEPERHUB_EXECUTION_SUBMITTED",
         "KEEPERHUB_EXECUTION_CONFIRMED",
     ]
@@ -436,7 +550,8 @@ async def test_live_requires_all_three_gates(server_live, mode, confirmed):
     )
 
     assert result.outcome == "simulated_only"
-    assert "execute" not in [call.name for call in harness.keeperhub.calls]
+    assert [call.name for call in harness.simulator.calls] == ["simulate"]
+    assert harness.keeperhub.calls == []
 
 
 @pytest.mark.asyncio
@@ -453,7 +568,8 @@ async def test_server_live_disabled_simulates_valid_confirmed_decision_without_s
     )
 
     assert result.outcome == "simulated_only"
-    assert [call.name for call in harness.keeperhub.calls] == ["simulate"]
+    assert [call.name for call in harness.simulator.calls] == ["simulate"]
+    assert harness.keeperhub.calls == []
 
 
 @pytest.mark.asyncio
@@ -478,12 +594,13 @@ async def test_live_execution_polls_to_completed():
     assert result.execution_receipt.transaction_hash == "0xabc"
     assert "KEEPERHUB_EXECUTION_CONFIRMED" in harness.audit.event_types
     assert [call.name for call in harness.keeperhub.calls] == [
-        "simulate",
+        "resolve_live_sender",
         "execute",
         "get_status",
         "get_status",
     ]
     assert [entry.tool_name for entry in harness.audit.executions] == [
+        "execute_transfer_simulation",
         "execute_transfer",
         "get_direct_execution_status",
         "get_direct_execution_status",
@@ -552,7 +669,9 @@ async def test_live_submission_does_not_persist_mismatched_invocation_evidence(
     )
 
     assert result.outcome == "completed"
-    assert harness.audit.executions == []
+    assert [entry.tool_name for entry in harness.audit.executions] == [
+        "execute_transfer_simulation"
+    ]
 
 
 @pytest.mark.asyncio
@@ -598,7 +717,7 @@ async def test_simulate_uses_the_exact_previously_analyzed_decision_when_referen
         ExecuteAgentRequest(mode="simulate", confirmed_decision_id=approved.id)
     )
 
-    simulated = next(call.payload for call in harness.keeperhub.calls if call.name == "simulate")
+    simulated = harness.simulator.calls[0].payload
     assert result.decision == approved
     assert simulated.recipient == approved.target_address
     assert simulated.amount == approved.amount
@@ -611,9 +730,8 @@ async def test_audit_execution_rows_hash_the_discovered_tool_schemas():
     with Session(engine) as session:
         audit = AuditService(session)
         keeperhub = FakeKeeperHub(
-            simulated_receipt(),
-            pending_receipt("direct-1"),
-            [completed_receipt("direct-1", "0xabc")],
+            execution=pending_receipt("direct-1"),
+            statuses=[completed_receipt("direct-1", "0xabc")],
         )
         harness = orchestrator_harness(
             server_live=True,
@@ -636,10 +754,12 @@ async def test_audit_execution_rows_hash_the_discovered_tool_schemas():
         return hashlib.sha256(encoded).hexdigest()
 
     assert [row.tool_name for row in rows] == [
+        "execute_transfer_simulation",
         "execute_transfer",
         "get_direct_execution_status",
     ]
     assert [row.tool_schema_hash for row in rows] == [
+        schema_hash(REST_SIMULATION_CONTRACT),
         schema_hash(keeperhub.schemas["execute_transfer"]),
         schema_hash(keeperhub.schemas["get_direct_execution_status"]),
     ]
@@ -736,7 +856,7 @@ async def test_polling_reuses_original_execution_id_when_status_omits_it():
 async def test_concurrent_live_runs_submit_a_decision_only_once():
     class BlockingKeeperHub(FakeKeeperHub):
         def __init__(self) -> None:
-            super().__init__(simulated_receipt(), completed_receipt("direct-1", "0xabc"))
+            super().__init__(execution=completed_receipt("direct-1", "0xabc"))
             self.started = asyncio.Event()
             self.release = asyncio.Event()
 
@@ -775,4 +895,29 @@ async def test_concurrent_live_runs_submit_a_decision_only_once():
 
     assert [call.name for call in keeperhub.calls].count("execute") == 1
     assert {first_result.outcome, second_result.outcome} == {"completed", "simulated_only"}
+    assert "KEEPERHUB_LIVE_DUPLICATE_BLOCKED" in harness.audit.event_types
+
+
+@pytest.mark.asyncio
+async def test_uncertain_mcp_exception_keeps_submitted_decision_marker():
+    class RaisingKeeperHub(FakeKeeperHub):
+        async def execute(self, request) -> ExecutionReceipt:
+            self.calls.append(Call("execute", request))
+            raise RuntimeError("transport interrupted after submission")
+
+    keeperhub = RaisingKeeperHub()
+    harness = orchestrator_harness(server_live=True, keeperhub=keeperhub)
+    confirmed_decision_id = approve_decision(harness)
+    request = ExecuteAgentRequest(
+        mode="live",
+        confirm_live_execution=True,
+        confirmed_decision_id=confirmed_decision_id,
+    )
+
+    with pytest.raises(RuntimeError, match="transport interrupted"):
+        await harness.orchestrator.execute(request)
+    retry = await harness.orchestrator.execute(request)
+
+    assert retry.outcome == "simulated_only"
+    assert [call.name for call in keeperhub.calls].count("execute") == 1
     assert "KEEPERHUB_LIVE_DUPLICATE_BLOCKED" in harness.audit.event_types
