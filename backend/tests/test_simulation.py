@@ -153,3 +153,40 @@ async def test_simulate_marks_connectivity_errors_retryable_without_retry(
     assert receipt.status == "failed"
     assert receipt.retryable is True
     assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_simulate_rejects_fractional_wei_without_decimal_context_rounding():
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=SUCCESS)
+
+    request = execution_request().model_copy(
+        update={"amount": Decimal("123456789012345678901234567890.0000000000000000001")}
+    )
+    receipt = await KeeperHubSimulationClient(
+        configured_settings(), transport=httpx.MockTransport(handler)
+    ).simulate(request)
+
+    assert receipt.status == "failed"
+    assert "integral wei" in (receipt.error or "")
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_simulate_does_not_mark_protocol_errors_retryable():
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        raise httpx.ProtocolError("invalid protocol")
+
+    receipt = await KeeperHubSimulationClient(
+        configured_settings(), transport=httpx.MockTransport(handler)
+    ).simulate(execution_request())
+
+    assert receipt.status == "failed"
+    assert receipt.retryable is False
+    assert len(requests) == 1

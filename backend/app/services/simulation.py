@@ -1,5 +1,5 @@
 from copy import deepcopy
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 import json
 import re
 from typing import Any
@@ -90,7 +90,7 @@ class KeeperHubSimulationClient:
             )
         except httpx.HTTPError:
             return self._attach_invocation(
-                self._failed("KeeperHub simulation request failed", retryable=True), invocation
+                self._failed("KeeperHub simulation request failed"), invocation
             )
 
         if response.status_code != 200:
@@ -147,13 +147,16 @@ class KeeperHubSimulationClient:
 
     @staticmethod
     def _wei_amount(amount: Decimal) -> str | None:
-        try:
-            wei = amount * Decimal(10**18)
-        except (InvalidOperation, ValueError):
+        if not amount.is_finite() or amount <= 0:
             return None
-        if not wei.is_finite() or wei <= 0 or wei != wei.to_integral_value():
-            return None
-        return str(wei.to_integral_value())
+        digits = "".join(str(digit) for digit in amount.as_tuple().digits)
+        coefficient = int(digits or "0")
+        exponent = amount.as_tuple().exponent + 18
+        if exponent >= 0:
+            return str(coefficient * (10**exponent))
+        divisor = 10 ** (-exponent)
+        wei, remainder = divmod(coefficient, divisor)
+        return str(wei) if remainder == 0 else None
 
     @staticmethod
     def _response_error(payload: dict[str, Any], *, recipient: str, wei: str) -> str | None:
