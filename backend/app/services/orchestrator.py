@@ -94,7 +94,18 @@ class TreasuryOrchestrator:
             return self._response("blocked", decision, risk_evaluation)
 
         execution_request = self._execution_request(decision)
-        transfer_schema = self._keeperhub.get_tool_schema("execute_transfer")
+        try:
+            transfer_schema = self._keeperhub.get_tool_schema("execute_transfer")
+        except ValueError:
+            failed = ExecutionReceipt(
+                status="failed", error="KeeperHub execution schema is unavailable"
+            )
+            self._record_event(
+                "KEEPERHUB_SIMULATION_FAILED",
+                "KeeperHub simulation could not start because its schema is unavailable.",
+                decision_id=decision.id,
+            )
+            return self._response("failed", decision, risk_evaluation, failed)
         self._record_event(
             "KEEPERHUB_SIMULATION_STARTED",
             "KeeperHub simulation is starting.",
@@ -106,7 +117,6 @@ class TreasuryOrchestrator:
             decision,
             tool_name="execute_transfer",
             tool_schema=transfer_schema,
-            arguments=execution_request.model_dump(mode="json"),
         )
         if simulation.status == "failed":
             self._record_event(
@@ -198,7 +208,6 @@ class TreasuryOrchestrator:
                 decision,
                 tool_name="execute_transfer",
                 tool_schema=transfer_schema,
-                arguments=request.model_dump(mode="json"),
             )
             self._record_event(
                 "KEEPERHUB_EXECUTION_SUBMITTED",
@@ -215,62 +224,68 @@ class TreasuryOrchestrator:
     ) -> ExecuteAgentResponse:
         deadline = self._clock() + self._settings.keeperhub_poll_timeout_seconds
         last_receipt = receipt
-        status_schema = self._keeperhub.get_tool_schema("get_direct_execution_status")
+        execution_id = receipt.execution_id
+        if execution_id is None:
+            return self._response(receipt.status, decision, risk_evaluation, receipt)
+        try:
+            status_schema = self._keeperhub.get_tool_schema("get_direct_execution_status")
+        except ValueError:
+            return self._stop_monitoring(
+                decision,
+                risk_evaluation,
+                last_receipt,
+                event_type="KEEPERHUB_MONITORING_STOPPED",
+                error="KeeperHub status monitoring is unavailable",
+            )
         while last_receipt.status in {"pending", "running"}:
             if self._clock() >= deadline:
-                timed_out = last_receipt.model_copy(
-                    update={
-                        "error": "KeeperHub status polling timed out",
-                        "retryable": True,
-                    }
-                )
-                self._record_execution(
-                    timed_out,
+                return self._stop_monitoring(
                     decision,
-                    tool_name="get_direct_execution_status",
-                    tool_schema=status_schema,
-                    arguments={"execution_id": last_receipt.execution_id},
+                    risk_evaluation,
+                    last_receipt,
+                    event_type="KEEPERHUB_POLLING_TIMED_OUT",
+                    error="KeeperHub status polling timed out",
                 )
-                self._record_event(
-                    "KEEPERHUB_POLLING_TIMED_OUT",
-                    "KeeperHub execution remains pending after the polling deadline.",
-                    decision_id=decision.id,
-                )
-                return self._response(timed_out.status, decision, risk_evaluation, timed_out)
 
             await self._sleep(1.0)
             if self._clock() >= deadline:
-                timed_out = last_receipt.model_copy(
-                    update={
-                        "error": "KeeperHub status polling timed out",
-                        "retryable": True,
-                    }
-                )
-                self._record_execution(
-                    timed_out,
+                return self._stop_monitoring(
                     decision,
-                    tool_name="get_direct_execution_status",
-                    tool_schema=status_schema,
-                    arguments={"execution_id": last_receipt.execution_id},
+                    risk_evaluation,
+                    last_receipt,
+                    event_type="KEEPERHUB_POLLING_TIMED_OUT",
+                    error="KeeperHub status polling timed out",
                 )
-                self._record_event(
-                    "KEEPERHUB_POLLING_TIMED_OUT",
-                    "KeeperHub execution remains pending after the polling deadline.",
-                    decision_id=decision.id,
-                )
-                return self._response(timed_out.status, decision, risk_evaluation, timed_out)
-            last_receipt = await self._keeperhub.get_status(last_receipt.execution_id)
+            last_receipt = await self._keeperhub.get_status(execution_id)
+            if last_receipt.execution_id is None:
+                last_receipt = last_receipt.model_copy(update={"execution_id": execution_id})
             self._record_execution(
                 last_receipt,
                 decision,
                 tool_name="get_direct_execution_status",
                 tool_schema=status_schema,
-                arguments={"execution_id": last_receipt.execution_id},
             )
             if last_receipt.status in {"completed", "failed"}:
                 return self._terminal_response(decision, risk_evaluation, last_receipt)
 
         return self._response(last_receipt.status, decision, risk_evaluation, last_receipt)
+
+    def _stop_monitoring(
+        self,
+        decision: AgentDecision,
+        risk_evaluation: RiskEvaluation,
+        receipt: ExecutionReceipt,
+        *,
+        event_type: str,
+        error: str,
+    ) -> ExecuteAgentResponse:
+        stopped = receipt.model_copy(update={"error": error, "retryable": True})
+        self._record_event(
+            event_type,
+            "KeeperHub monitoring stopped without a terminal chain result.",
+            decision_id=decision.id,
+        )
+        return self._response(stopped.status, decision, risk_evaluation, stopped)
 
     def _terminal_response(
         self,
@@ -318,14 +333,20 @@ class TreasuryOrchestrator:
         *,
         tool_name: str,
         tool_schema: dict[str, Any],
-        arguments: dict[str, Any],
     ) -> None:
+        invocation = receipt.raw.get("invocation")
+        if (
+            not isinstance(invocation, dict)
+            or invocation.get("tool_name") != tool_name
+            or not isinstance(invocation.get("arguments"), dict)
+        ):
+            return
         self._audit.record_execution(
             receipt,
             decision_id=decision.id,
             tool_name=tool_name,
             tool_schema=tool_schema,
-            arguments=arguments,
+            arguments=invocation["arguments"],
         )
         self._persist()
 

@@ -24,6 +24,8 @@ from app.schemas import (
 )
 from app.services.orchestrator import TreasuryOrchestrator
 from app.services.audit import AuditService
+from app.services.keeperhub import KeeperHubAdapter
+from tests.fakes import FakeSessionFactory, FakeTool
 
 
 @dataclass
@@ -109,29 +111,67 @@ class FakeKeeperHub:
         self.schemas = {
             "execute_transfer": {
                 "type": "object",
-                "properties": {"simulate": {"type": "boolean"}},
+                "properties": {
+                    "network": {"type": "string"},
+                    "recipientAddress": {"type": "string"},
+                    "amount": {"type": "string"},
+                    "simulate": {"type": "boolean"},
+                },
             },
             "get_direct_execution_status": {
                 "type": "object",
                 "properties": {"executionId": {"type": "string"}},
             },
         }
+        self.unavailable_schemas: set[str] = set()
 
     def get_tool_schema(self, tool_name: str) -> dict:
+        if tool_name in self.unavailable_schemas:
+            raise ValueError("schema unavailable")
         return self.schemas[tool_name]
+
+    def _with_invocation(
+        self, receipt: ExecutionReceipt, tool_name: str, arguments: dict
+    ) -> ExecutionReceipt:
+        return receipt.model_copy(
+            update={"raw": {**receipt.raw, "invocation": {"tool_name": tool_name, "arguments": arguments}}}
+        )
 
     async def simulate(self, request) -> ExecutionReceipt:
         self.calls.append(Call("simulate", request))
-        return self.simulation
+        return self._with_invocation(
+            self.simulation,
+            "execute_transfer",
+            {
+                "network": "sepolia",
+                "recipientAddress": request.recipient,
+                "amount": str(request.amount),
+                "simulate": True,
+            },
+        )
 
     async def execute(self, request) -> ExecutionReceipt:
         self.calls.append(Call("execute", request))
-        return self.execution
+        return self._with_invocation(
+            self.execution,
+            "execute_transfer",
+            {
+                "network": "sepolia",
+                "recipientAddress": request.recipient,
+                "amount": str(request.amount),
+                "simulate": False,
+            },
+        )
 
     async def get_status(self, execution_id: str) -> ExecutionReceipt:
         self.calls.append(Call("get_status", execution_id))
-        return self.statuses.pop(0) if self.statuses else ExecutionReceipt(
+        receipt = self.statuses.pop(0) if self.statuses else ExecutionReceipt(
             status="running", execution_id=execution_id
+        )
+        return self._with_invocation(
+            receipt,
+            "get_direct_execution_status",
+            {"executionId": execution_id},
         )
 
 
@@ -286,6 +326,105 @@ async def test_simulated_only_path_records_mcp_evidence():
 
 
 @pytest.mark.asyncio
+async def test_audit_uses_exact_adapter_invocation_arguments_for_transfer_and_status():
+    tools = [
+        FakeTool("tools_documentation", {"type": "object", "properties": {}}),
+        FakeTool(
+            "execute_transfer",
+            {
+                "type": "object",
+                "properties": {
+                    "chainId": {"type": "string"},
+                    "recipient": {"type": "string"},
+                    "amount": {"type": "string"},
+                    "simulate": {"type": "boolean"},
+                },
+            },
+        ),
+        FakeTool(
+            "get_direct_execution_status",
+            {"type": "object", "properties": {"execution_id": {"type": "string"}}},
+        ),
+    ]
+    session_factory = FakeSessionFactory(
+        tools=tools,
+        results=[
+            {"structuredContent": {"status": "simulated"}, "content": [], "isError": False},
+            {
+                "structuredContent": {"executionId": "direct-1", "status": "pending"},
+                "content": [],
+                "isError": False,
+            },
+            {
+                "structuredContent": {"status": "completed", "transactionHash": "0xabc"},
+                "content": [],
+                "isError": False,
+            },
+        ],
+    )
+    adapter = KeeperHubAdapter(session_factory)
+    assert (await adapter.discover()).ready
+    engine = make_engine("sqlite://")
+    init_database(engine)
+    with Session(engine) as session:
+        audit = AuditService(session)
+        harness = orchestrator_harness(server_live=True, audit=audit, keeperhub=adapter)
+        await harness.orchestrator.execute(
+            ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+        )
+        persisted_arguments = [
+            json.loads(row.sanitized_arguments_json)
+            for row in reversed(audit.list_executions())
+        ]
+
+    actual_arguments = [
+        arguments
+        for name, arguments in session_factory.fake_session.calls
+        if name != "tools_documentation"
+    ]
+    assert persisted_arguments == actual_arguments
+    assert actual_arguments[0]["simulate"] is True
+    assert actual_arguments[1]["simulate"] is False
+    assert actual_arguments[2] == {"execution_id": "direct-1"}
+
+
+@pytest.mark.asyncio
+async def test_unavailable_transfer_schema_fails_closed_without_mcp_or_execution_hash():
+    harness = orchestrator_harness()
+    harness.keeperhub.unavailable_schemas.add("execute_transfer")
+
+    result = await harness.orchestrator.execute(ExecuteAgentRequest(mode="simulate"))
+
+    assert result.outcome == "failed"
+    assert result.execution_receipt.status == "failed"
+    assert result.execution_receipt.error == "KeeperHub execution schema is unavailable"
+    assert harness.keeperhub.calls == []
+    assert harness.audit.executions == []
+    assert "KEEPERHUB_SIMULATION_FAILED" in harness.audit.event_types
+
+
+@pytest.mark.asyncio
+async def test_unavailable_status_schema_preserves_pending_submission_without_status_call():
+    harness = orchestrator_harness(
+        server_live=True,
+        execution=pending_receipt("direct-1"),
+    )
+    harness.keeperhub.unavailable_schemas.add("get_direct_execution_status")
+
+    result = await harness.orchestrator.execute(
+        ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+    )
+
+    assert result.outcome == "pending"
+    assert result.execution_receipt.execution_id == "direct-1"
+    assert result.execution_receipt.retryable is True
+    assert result.execution_receipt.error == "KeeperHub status monitoring is unavailable"
+    assert "get_status" not in [call.name for call in harness.keeperhub.calls]
+    assert "KEEPERHUB_MONITORING_STOPPED" in harness.audit.event_types
+    assert "KEEPERHUB_EXECUTION_FAILED" not in harness.audit.event_types
+
+
+@pytest.mark.asyncio
 async def test_audit_events_record_snapshot_then_simulation_then_submission():
     harness = orchestrator_harness(
         server_live=True,
@@ -436,6 +575,28 @@ async def test_poll_timeout_after_sleep_makes_no_late_status_call():
     assert result.execution_receipt.retryable is True
     assert result.execution_receipt.error == "KeeperHub status polling timed out"
     assert "get_status" not in [call.name for call in harness.keeperhub.calls]
+
+
+@pytest.mark.asyncio
+async def test_polling_reuses_original_execution_id_when_status_omits_it():
+    harness = orchestrator_harness(
+        server_live=True,
+        execution=pending_receipt("direct-1"),
+        statuses=[
+            ExecutionReceipt(status="running"),
+            ExecutionReceipt(status="completed", transaction_hash="0xabc"),
+        ],
+    )
+
+    result = await harness.orchestrator.execute(
+        ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+    )
+
+    assert [
+        call.payload for call in harness.keeperhub.calls if call.name == "get_status"
+    ] == ["direct-1", "direct-1"]
+    assert result.execution_receipt.execution_id == "direct-1"
+    assert result.execution_receipt.transaction_hash == "0xabc"
 
 
 @pytest.mark.asyncio

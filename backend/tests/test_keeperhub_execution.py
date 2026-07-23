@@ -69,6 +69,10 @@ async def test_simulate_calls_execute_transfer_with_boolean_true():
     assert type(arguments["simulate"]) is bool
     assert receipt.status == "simulated"
     assert receipt.gas_used_wei == "21000"
+    assert receipt.raw["invocation"] == {
+        "tool_name": "execute_transfer",
+        "arguments": arguments,
+    }
 
 
 @pytest.mark.asyncio
@@ -134,6 +138,10 @@ async def test_get_status_uses_discovered_execution_id_field_and_normalizes_resp
     assert receipt.transaction_hash == "0xabc"
     assert receipt.transaction_link == "https://sepolia.example/tx/0xabc"
     assert receipt.gas_used_wei == "21000"
+    assert receipt.raw["invocation"] == {
+        "tool_name": "get_direct_execution_status",
+        "arguments": arguments,
+    }
 
 
 @pytest.mark.asyncio

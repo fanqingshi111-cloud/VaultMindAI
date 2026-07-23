@@ -177,15 +177,19 @@ class KeeperHubAdapter:
         capabilities = self._capabilities
         if capabilities is None or not capabilities.ready or capabilities.contract is None:
             return self._failed_receipt("KeeperHub adapter is not ready")
+        arguments = {capabilities.contract.execution_id_field: execution_id}
         try:
             async with self._session_factory.session() as session:
-                result = await session.call_tool(
-                    "get_direct_execution_status",
-                    {capabilities.contract.execution_id_field: execution_id},
-                )
-            return self._normalize_result(result)
+                result = await session.call_tool("get_direct_execution_status", arguments)
+            return self._attach_invocation(
+                self._normalize_result(result), "get_direct_execution_status", arguments
+            )
         except Exception:
-            return self._failed_receipt("KeeperHub status request failed", retryable=True)
+            return self._attach_invocation(
+                self._failed_receipt("KeeperHub status request failed", retryable=True),
+                "get_direct_execution_status",
+                arguments,
+            )
 
     async def _transfer(
         self, request: ExecutionRequest, *, simulate: bool
@@ -208,9 +212,17 @@ class KeeperHubAdapter:
         try:
             async with self._session_factory.session() as session:
                 result = await session.call_tool("execute_transfer", arguments)
-            return self._normalize_result(result, simulated=simulate)
+            return self._attach_invocation(
+                self._normalize_result(result, simulated=simulate),
+                "execute_transfer",
+                arguments,
+            )
         except Exception:
-            return self._failed_receipt("KeeperHub transfer request failed", retryable=True)
+            return self._attach_invocation(
+                self._failed_receipt("KeeperHub transfer request failed", retryable=True),
+                "execute_transfer",
+                arguments,
+            )
 
     @staticmethod
     def _route_a_error(request: ExecutionRequest) -> str | None:
@@ -292,6 +304,16 @@ class KeeperHubAdapter:
         return ExecutionReceipt(
             status="failed", raw=raw or {}, error=error, retryable=retryable
         )
+
+    @staticmethod
+    def _attach_invocation(
+        receipt: ExecutionReceipt, tool_name: str, arguments: dict[str, Any]
+    ) -> ExecutionReceipt:
+        invocation = sanitize_payload(
+            {"tool_name": tool_name, "arguments": arguments}
+        )
+        raw = {**receipt.raw, "invocation": invocation}
+        return receipt.model_copy(update={"raw": raw})
 
     @staticmethod
     def _optional_string(payload: dict[str, Any], *keys: str) -> str | None:
