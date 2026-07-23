@@ -131,18 +131,28 @@ class KeeperHubSimulationClient:
             invocation,
         )
 
-    @staticmethod
-    def _request_error(request: ExecutionRequest) -> str | None:
+    def _request_error(self, request: ExecutionRequest) -> str | None:
         if request.kind != "transfer":
             return "Only transfer simulations are supported"
         if request.token != "ETH":
             return "Only native ETH simulations are supported"
         if request.chain_id != 11155111:
             return "Only Sepolia simulations are supported"
+        if request.amount != Decimal("0.0001"):
+            return "Only the Route A amount 0.0001 ETH is supported"
         if not request.recipient or not request.recipient.strip():
             return "A transfer recipient is required"
         if not _ADDRESS.fullmatch(request.recipient):
             return "recipient must be a valid address"
+        configured_recipient = self._settings.demo_recipient_address
+        if (
+            not isinstance(configured_recipient, str)
+            or not configured_recipient.strip()
+            or not _ADDRESS.fullmatch(configured_recipient)
+        ):
+            return "A valid configured recipient is required"
+        if request.recipient.lower() != configured_recipient.lower():
+            return "recipient must match the configured recipient"
         return None
 
     @staticmethod

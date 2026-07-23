@@ -35,8 +35,12 @@ def execution_request() -> ExecutionRequest:
     )
 
 
-def configured_settings() -> Settings:
-    return Settings(_env_file=None, keeperhub_api_key="kh_test")
+def configured_settings(*, recipient: str | None = RECIPIENT) -> Settings:
+    return Settings(
+        _env_file=None,
+        keeperhub_api_key="kh_test",
+        demo_recipient_address=recipient,
+    )
 
 
 @pytest.mark.asyncio
@@ -155,24 +159,10 @@ async def test_simulate_marks_connectivity_errors_retryable_without_retry(
     assert len(requests) == 1
 
 
-@pytest.mark.asyncio
-async def test_simulate_rejects_fractional_wei_without_decimal_context_rounding():
-    requests: list[httpx.Request] = []
+def test_wei_amount_rejects_fractional_wei_without_decimal_context_rounding():
+    amount = Decimal("123456789012345678901234567890.0000000000000000001")
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(200, json=SUCCESS)
-
-    request = execution_request().model_copy(
-        update={"amount": Decimal("123456789012345678901234567890.0000000000000000001")}
-    )
-    receipt = await KeeperHubSimulationClient(
-        configured_settings(), transport=httpx.MockTransport(handler)
-    ).simulate(request)
-
-    assert receipt.status == "failed"
-    assert "integral wei" in (receipt.error or "")
-    assert requests == []
+    assert KeeperHubSimulationClient._wei_amount(amount) is None
 
 
 @pytest.mark.asyncio
@@ -189,4 +179,78 @@ async def test_simulate_does_not_mark_protocol_errors_retryable():
 
     assert receipt.status == "failed"
     assert receipt.retryable is False
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_simulate_rejects_amount_other_than_the_route_a_transfer_amount():
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=SUCCESS)
+
+    request = execution_request().model_copy(update={"amount": Decimal("0.0002")})
+    receipt = await KeeperHubSimulationClient(
+        configured_settings(), transport=httpx.MockTransport(handler)
+    ).simulate(request)
+
+    assert receipt.status == "failed"
+    assert "0.0001" in (receipt.error or "")
+    assert requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured_recipient", [None, "   ", "not-an-address"])
+async def test_simulate_rejects_missing_or_invalid_configured_recipient_before_http(
+    configured_recipient: str | None,
+):
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=SUCCESS)
+
+    receipt = await KeeperHubSimulationClient(
+        configured_settings(recipient=configured_recipient),
+        transport=httpx.MockTransport(handler),
+    ).simulate(execution_request())
+
+    assert receipt.status == "failed"
+    assert "configured recipient" in (receipt.error or "")
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_simulate_rejects_request_recipient_that_differs_from_configuration():
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=SUCCESS)
+
+    receipt = await KeeperHubSimulationClient(
+        configured_settings(recipient=OTHER_RECIPIENT),
+        transport=httpx.MockTransport(handler),
+    ).simulate(execution_request())
+
+    assert receipt.status == "failed"
+    assert "configured recipient" in (receipt.error or "")
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_simulate_matches_configured_recipient_case_insensitively():
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=SUCCESS)
+
+    receipt = await KeeperHubSimulationClient(
+        configured_settings(recipient=RECIPIENT[:2] + RECIPIENT[2:].upper()),
+        transport=httpx.MockTransport(handler),
+    ).simulate(execution_request())
+
+    assert receipt.status == "simulated"
     assert len(requests) == 1
