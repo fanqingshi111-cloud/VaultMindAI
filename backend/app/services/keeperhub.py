@@ -1,4 +1,5 @@
 import json
+import re
 from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
@@ -13,6 +14,8 @@ REQUIRED_TOOLS = (
     "tools_documentation",
     "execute_transfer",
     "get_direct_execution_status",
+    "list_integrations",
+    "get_wallet_integration",
 )
 
 
@@ -21,8 +24,8 @@ class KeeperHubToolContract:
     network_field: str
     recipient_field: str
     amount_field: str
-    simulate_field: str
     execution_id_field: str
+    idempotency_field: str | None = None
     network_uses_chain_id: bool = False
 
 
@@ -33,6 +36,23 @@ class KeeperHubCapabilities:
     transfer_schema_hash: str | None = None
     contract: KeeperHubToolContract | None = None
     error: str | None = None
+
+
+@dataclass(frozen=True)
+class SenderEvidence:
+    address: str | None = None
+    integration_type: str | None = None
+    safe_sender: bool = False
+    error: str | None = None
+
+    @property
+    def approved(self) -> bool:
+        return (
+            self.error is None
+            and self.address is not None
+            and re.fullmatch(r"0x[0-9a-fA-F]{40}", self.address) is not None
+            and not self.safe_sender
+        )
 
 
 def _schema(tool: Any) -> dict[str, Any]:
@@ -56,6 +76,15 @@ def _resolve_alias(
     if len(matches) > 1:
         raise ValueError(f"ambiguous {semantic} aliases")
     return matches[0]
+
+
+def _resolve_optional_alias(
+    properties: dict[str, Any], aliases: tuple[str, ...], semantic: str
+) -> str | None:
+    matches = [alias for alias in aliases if alias in properties]
+    if len(matches) > 1:
+        raise ValueError(f"ambiguous {semantic} aliases")
+    return matches[0] if matches else None
 
 
 def _canonical_schema_hash(schema: dict[str, Any]) -> str:
@@ -99,38 +128,34 @@ class KeeperHubAdapter:
                 transfer_schema = _schema(tools["execute_transfer"])
                 transfer_properties = _properties(transfer_schema)
                 network = _resolve_alias(
-                    transfer_properties, ("network", "chainId"), "network"
+                    transfer_properties, ("chain_id", "chainId", "network"), "network"
                 )
                 recipient = _resolve_alias(
                     transfer_properties,
-                    ("recipientAddress", "recipient"),
+                    ("to_address", "recipientAddress", "recipient"),
                     "recipient",
                 )
                 amount = _resolve_alias(transfer_properties, ("amount",), "amount")
-                simulate = _resolve_alias(
-                    transfer_properties, ("simulate",), "simulate"
+                idempotency = _resolve_optional_alias(
+                    transfer_properties,
+                    ("idempotency_key", "idempotencyKey"),
+                    "idempotency",
                 )
-                simulate_schema = transfer_properties[simulate]
-                if (
-                    not isinstance(simulate_schema, dict)
-                    or simulate_schema.get("type") != "boolean"
-                ):
-                    raise ValueError("simulate requires strict boolean simulation")
 
                 status_schema = _schema(tools["get_direct_execution_status"])
                 status_properties = _properties(status_schema)
                 execution_id = _resolve_alias(
                     status_properties,
-                    ("executionId", "execution_id"),
+                    ("execution_id", "executionId"),
                     "status",
                 )
                 contract = KeeperHubToolContract(
                     network_field=network,
                     recipient_field=recipient,
                     amount_field=amount,
-                    simulate_field=simulate,
                     execution_id_field=execution_id,
-                    network_uses_chain_id=network == "chainId",
+                    idempotency_field=idempotency,
+                    network_uses_chain_id=network in {"chain_id", "chainId"},
                 )
                 schema_hash = _canonical_schema_hash(transfer_schema)
                 self.documentation = await session.call_tool("tools_documentation", {})
@@ -172,11 +197,8 @@ class KeeperHubAdapter:
             raise ValueError(f"KeeperHub tool schema is not available: {tool_name}")
         return deepcopy(schema)
 
-    async def simulate(self, request: ExecutionRequest) -> ExecutionReceipt:
-        return await self._transfer(request, simulate=True)
-
     async def execute(self, request: ExecutionRequest) -> ExecutionReceipt:
-        return await self._transfer(request, simulate=False)
+        return await self._transfer(request)
 
     async def get_status(self, execution_id: str) -> ExecutionReceipt:
         capabilities = self._capabilities
@@ -196,9 +218,7 @@ class KeeperHubAdapter:
                 arguments,
             )
 
-    async def _transfer(
-        self, request: ExecutionRequest, *, simulate: bool
-    ) -> ExecutionReceipt:
+    async def _transfer(self, request: ExecutionRequest) -> ExecutionReceipt:
         error = self._route_a_error(request)
         if error is not None:
             return self._failed_receipt(error)
@@ -212,13 +232,14 @@ class KeeperHubAdapter:
             ),
             contract.recipient_field: request.recipient,
             contract.amount_field: str(request.amount),
-            contract.simulate_field: simulate,
         }
+        if contract.idempotency_field is not None:
+            arguments[contract.idempotency_field] = request.idempotency_key
         try:
             async with self._session_factory.session() as session:
                 result = await session.call_tool("execute_transfer", arguments)
             return self._attach_invocation(
-                self._normalize_result(result, simulated=simulate),
+                self._normalize_result(result),
                 "execute_transfer",
                 arguments,
             )
@@ -238,6 +259,86 @@ class KeeperHubAdapter:
         if not request.recipient or not request.recipient.strip():
             return "A transfer recipient is required"
         return None
+
+    async def resolve_live_sender(self) -> SenderEvidence:
+        """Fail closed unless one explicit non-Safe wallet proves a valid EOA sender."""
+        try:
+            async with self._session_factory.session() as session:
+                integrations_result = await session.call_tool("list_integrations", {})
+                if bool(self._value(integrations_result, "isError", False)):
+                    return SenderEvidence(error="KeeperHub integrations lookup failed")
+                integrations_payload, _ = self._payload_and_text(integrations_result)
+                integrations = integrations_payload.get("integrations")
+                if not isinstance(integrations, list):
+                    return SenderEvidence(error="KeeperHub integrations response is invalid")
+                candidates = [
+                    integration
+                    for integration in integrations
+                    if isinstance(integration, dict)
+                    and isinstance(integration.get("type"), str)
+                    and integration["type"].lower() in {"web3", "wallet", "turnkey"}
+                ]
+                if len(candidates) != 1:
+                    return SenderEvidence(
+                        error="KeeperHub requires exactly one wallet integration"
+                    )
+                candidate = candidates[0]
+                integration_id = candidate.get("id")
+                if not isinstance(integration_id, str) or not integration_id.strip():
+                    return SenderEvidence(
+                        error="KeeperHub wallet integration is missing an identifier"
+                    )
+                integration_type = candidate["type"].lower()
+                details_result = await session.call_tool(
+                    "get_wallet_integration", {"integrationId": integration_id}
+                )
+        except Exception:
+            return SenderEvidence(error="KeeperHub sender preflight failed")
+
+        if bool(self._value(details_result, "isError", False)):
+            return SenderEvidence(error="KeeperHub wallet integration lookup failed")
+        details, _ = self._payload_and_text(details_result)
+        if self._has_safe_marker(details):
+            return SenderEvidence(
+                integration_type=integration_type,
+                safe_sender=True,
+                error="KeeperHub Safe sender is not approved",
+            )
+        address = self._sender_address(details)
+        if address is None or re.fullmatch(r"0x[0-9a-fA-F]{40}", address) is None:
+            return SenderEvidence(
+                integration_type=integration_type,
+                error="KeeperHub wallet integration has no valid sender address",
+            )
+        return SenderEvidence(address=address, integration_type=integration_type)
+
+    @staticmethod
+    def _has_safe_marker(payload: dict[str, Any]) -> bool:
+        sources = [payload]
+        data = payload.get("data")
+        if isinstance(data, dict):
+            sources.append(data)
+        for source in sources:
+            for key in ("provider", "type", "sender"):
+                value = source.get(key)
+                if isinstance(value, str) and "safe" in value.lower():
+                    return True
+        return False
+
+    @staticmethod
+    def _sender_address(payload: dict[str, Any]) -> str | None:
+        sources = [payload]
+        data = payload.get("data")
+        if isinstance(data, dict):
+            sources.append(data)
+        addresses = [
+            source[key]
+            for source in sources
+            for key in ("walletAddress", "senderAddress", "address")
+            if isinstance(source.get(key), str)
+        ]
+        unique = set(addresses)
+        return addresses[0] if len(unique) == 1 and addresses else None
 
     @staticmethod
     def _value(source: Any, name: str, default: Any = None) -> Any:
@@ -266,9 +367,7 @@ class KeeperHubAdapter:
         return {}, plain_text
 
     @classmethod
-    def _normalize_result(
-        cls, result: Any, *, simulated: bool = False
-    ) -> ExecutionReceipt:
+    def _normalize_result(cls, result: Any) -> ExecutionReceipt:
         payload, plain_text = cls._payload_and_text(result)
         raw_evidence = cls._raw_evidence(result)
         is_error = bool(cls._value(result, "isError", False))
@@ -283,9 +382,7 @@ class KeeperHubAdapter:
         status_value = payload.get("status", payload.get("result", "pending"))
         status = str(status_value).lower()
         allowed_statuses = {"simulated", "pending", "running", "completed", "failed"}
-        if simulated:
-            status = "simulated"
-        elif status not in allowed_statuses:
+        if status not in allowed_statuses:
             status = "failed" if error else "pending"
         if error:
             status = "failed"
@@ -315,7 +412,11 @@ class KeeperHubAdapter:
         receipt: ExecutionReceipt, tool_name: str, arguments: dict[str, Any]
     ) -> ExecutionReceipt:
         invocation = sanitize_payload(
-            {"tool_name": tool_name, "arguments": arguments}
+            {
+                "transport": "mcp",
+                "operation": tool_name,
+                "arguments": arguments,
+            }
         )
         raw = {**receipt.raw, "invocation": invocation}
         return receipt.model_copy(update={"raw": raw})

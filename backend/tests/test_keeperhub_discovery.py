@@ -16,19 +16,22 @@ def documentation_tool() -> FakeTool:
 
 def transfer_schema(
     *,
-    network: str = "network",
-    recipient: str = "recipientAddress",
-    simulate_schema: dict | None = None,
+    network: str = "chain_id",
+    recipient: str = "to_address",
+    idempotency: str | None = "idempotency_key",
 ) -> dict:
+    properties = {
+        network: {"type": "string"},
+        recipient: {"type": "string"},
+        "amount": {"type": "string"},
+        "token_address": {"type": "string"},
+    }
+    if idempotency is not None:
+        properties[idempotency] = {"type": "string"}
     return {
         "type": "object",
-        "properties": {
-            network: {"type": "string"},
-            recipient: {"type": "string"},
-            "amount": {"type": "string"},
-            "simulate": simulate_schema or {"type": "boolean"},
-        },
-        "required": [network, recipient, "amount", "simulate"],
+        "properties": properties,
+        "required": [network, recipient, "amount"],
     }
 
 
@@ -36,7 +39,7 @@ def transfer_tool(**kwargs) -> FakeTool:
     return FakeTool("execute_transfer", transfer_schema(**kwargs))
 
 
-def status_tool(field: str = "executionId") -> FakeTool:
+def status_tool(field: str = "execution_id") -> FakeTool:
     return FakeTool(
         "get_direct_execution_status",
         {
@@ -48,7 +51,20 @@ def status_tool(field: str = "executionId") -> FakeTool:
 
 
 def required_tools(**transfer_kwargs) -> list[FakeTool]:
-    return [documentation_tool(), transfer_tool(**transfer_kwargs), status_tool()]
+    return [
+        documentation_tool(),
+        transfer_tool(**transfer_kwargs),
+        status_tool(),
+        FakeTool("list_integrations", {"type": "object", "properties": {}}),
+        FakeTool(
+            "get_wallet_integration",
+            {
+                "type": "object",
+                "properties": {"integrationId": {"type": "string"}},
+                "required": ["integrationId"],
+            },
+        ),
+    ]
 
 
 def canonical_schema_json(schema: dict) -> bytes:
@@ -56,20 +72,29 @@ def canonical_schema_json(schema: dict) -> bytes:
 
 
 @pytest.mark.asyncio
-async def test_discovery_requires_keeperhub_tools():
+async def test_discovery_requires_current_keeperhub_tools():
     adapter = KeeperHubAdapter(FakeSessionFactory(tools=[transfer_tool(), status_tool()]))
 
     capabilities = await adapter.discover()
 
     assert capabilities.ready is False
-    assert "tools_documentation" in capabilities.missing_tools
+    assert set(capabilities.missing_tools) == {
+        "tools_documentation",
+        "list_integrations",
+        "get_wallet_integration",
+    }
 
 
 @pytest.mark.asyncio
-async def test_discovery_hashes_schema_and_accepts_boolean_simulation():
+async def test_discovery_hashes_hosted_schema_without_simulation_field():
     schema = transfer_schema()
     factory = FakeSessionFactory(
-        tools=[documentation_tool(), FakeTool("execute_transfer", schema), status_tool()],
+        tools=[
+            documentation_tool(),
+            FakeTool("execute_transfer", schema),
+            status_tool(),
+            *required_tools()[3:],
+        ],
         documentation={"content": "diagnostic docs"},
     )
     adapter = KeeperHubAdapter(factory)
@@ -99,51 +124,40 @@ async def test_discovery_exposes_an_immutable_capabilities_snapshot():
 
 
 @pytest.mark.asyncio
-async def test_discovery_rejects_non_boolean_simulate_schema():
-    tools = required_tools(simulate_schema={"type": "string"})
-    factory = FakeSessionFactory(tools=tools)
-
-    capabilities = await KeeperHubAdapter(factory).discover()
-
-    assert capabilities.ready is False
-    assert "strict boolean simulation" in capabilities.error
-    assert factory.fake_session.calls == []
-
-
-@pytest.mark.asyncio
-async def test_discovery_builds_deterministic_alias_contract():
-    tools = [
-        documentation_tool(),
-        transfer_tool(network="chainId", recipient="recipient"),
-        status_tool(field="execution_id"),
-    ]
-
-    capabilities = await KeeperHubAdapter(FakeSessionFactory(tools=tools)).discover()
+async def test_discovery_builds_current_hosted_alias_contract():
+    capabilities = await KeeperHubAdapter(
+        FakeSessionFactory(tools=required_tools())
+    ).discover()
 
     assert capabilities.ready is True
-    assert capabilities.contract.network_field == "chainId"
-    assert capabilities.contract.recipient_field == "recipient"
-    assert capabilities.contract.amount_field == "amount"
-    assert capabilities.contract.simulate_field == "simulate"
-    assert capabilities.contract.execution_id_field == "execution_id"
+    contract = capabilities.contract
+    assert contract.network_field == "chain_id"
+    assert contract.recipient_field == "to_address"
+    assert contract.amount_field == "amount"
+    assert contract.idempotency_field == "idempotency_key"
+    assert contract.execution_id_field == "execution_id"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("semantic", ["network", "recipient", "amount", "simulate", "status"])
-async def test_discovery_fails_closed_for_missing_semantics(semantic):
+@pytest.mark.parametrize("semantic", ["network", "recipient", "amount", "status"])
+async def test_discovery_fails_closed_for_missing_required_semantics(semantic):
     transfer = transfer_schema()
     status = status_tool()
     if semantic == "status":
         status = FakeTool("get_direct_execution_status", {"properties": {}})
     else:
         field = {
-            "network": "network",
-            "recipient": "recipientAddress",
+            "network": "chain_id",
+            "recipient": "to_address",
             "amount": "amount",
-            "simulate": "simulate",
         }[semantic]
         del transfer["properties"][field]
-    tools = [documentation_tool(), FakeTool("execute_transfer", transfer), status]
+    tools = [
+        documentation_tool(),
+        FakeTool("execute_transfer", transfer),
+        status,
+        *required_tools()[3:],
+    ]
 
     capabilities = await KeeperHubAdapter(FakeSessionFactory(tools=tools)).discover()
 
@@ -152,17 +166,24 @@ async def test_discovery_fails_closed_for_missing_semantics(semantic):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("semantic", ["network", "recipient", "status"])
+@pytest.mark.parametrize("semantic", ["network", "recipient", "idempotency", "status"])
 async def test_discovery_fails_closed_for_ambiguous_aliases(semantic):
     transfer = transfer_schema()
     status = status_tool()
     if semantic == "network":
-        transfer["properties"]["chainId"] = {"type": "integer"}
+        transfer["properties"]["chainId"] = {"type": "string"}
     elif semantic == "recipient":
         transfer["properties"]["recipient"] = {"type": "string"}
+    elif semantic == "idempotency":
+        transfer["properties"]["idempotencyKey"] = {"type": "string"}
     else:
-        status.inputSchema["properties"]["execution_id"] = {"type": "string"}
-    tools = [documentation_tool(), FakeTool("execute_transfer", transfer), status]
+        status.inputSchema["properties"]["executionId"] = {"type": "string"}
+    tools = [
+        documentation_tool(),
+        FakeTool("execute_transfer", transfer),
+        status,
+        *required_tools()[3:],
+    ]
 
     capabilities = await KeeperHubAdapter(FakeSessionFactory(tools=tools)).discover()
 
