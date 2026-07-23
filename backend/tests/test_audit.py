@@ -5,7 +5,7 @@ from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from app.database import init_database, make_engine
-from app.models import SchemaVersion
+from app.models import KeeperHubExecution, SchemaVersion
 from app.schemas import AgentDecision, ExecutionReceipt, RiskCheck, RiskEvaluation
 from app.services.audit import AuditService
 
@@ -43,7 +43,7 @@ def test_schema_version_is_initialized_idempotently():
     init_database(engine)
 
     with Session(engine) as session:
-        assert session.scalar(select(SchemaVersion.version)) == 1
+        assert session.scalar(select(SchemaVersion.version)) == 2
         assert session.scalars(select(SchemaVersion)).all().__len__() == 1
     assert set(inspect(engine).get_table_names()) == {
         "agent_decisions",
@@ -52,6 +52,49 @@ def test_schema_version_is_initialized_idempotently():
         "risk_evaluations",
         "schema_versions",
     }
+
+
+def test_v1_sqlite_database_migrates_retryable_column_and_preserves_execution():
+    engine = make_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TABLE schema_versions (version INTEGER NOT NULL PRIMARY KEY, created_at DATETIME)"
+        )
+        connection.exec_driver_sql(
+            "CREATE TABLE keeperhub_executions ("
+            "id INTEGER NOT NULL PRIMARY KEY, decision_id VARCHAR(128) NOT NULL, "
+            "transport VARCHAR(32) NOT NULL, tool_name VARCHAR(128) NOT NULL, "
+            "tool_schema_hash VARCHAR(128) NOT NULL, sanitized_arguments_json TEXT NOT NULL, "
+            "raw_result_json TEXT NOT NULL, execution_id VARCHAR(256), "
+            "transaction_hash VARCHAR(256), transaction_link TEXT, gas_used_wei VARCHAR(128), "
+            "status VARCHAR(32) NOT NULL, error TEXT, created_at DATETIME)"
+        )
+        connection.exec_driver_sql("INSERT INTO schema_versions (version) VALUES (1)")
+        connection.exec_driver_sql(
+            "INSERT INTO keeperhub_executions "
+            "(id, decision_id, transport, tool_name, tool_schema_hash, sanitized_arguments_json, "
+            "raw_result_json, execution_id, status) VALUES "
+            "(1, 'decision-1', 'mcp', 'execute_transfer', 'hash', '{}', '{}', 'exec-1', 'pending')"
+        )
+
+    init_database(engine)
+    init_database(engine)
+
+    retryable_column = next(
+        column
+        for column in inspect(engine).get_columns("keeperhub_executions")
+        if column["name"] == "retryable"
+    )
+    assert retryable_column["nullable"] is False
+    assert str(retryable_column["default"]).strip("()") in {"0", "false", "False"}
+    with Session(engine) as session:
+        assert session.scalar(select(SchemaVersion.version)) == 2
+        assert session.scalars(select(SchemaVersion)).all().__len__() == 1
+        row = session.get(KeeperHubExecution, 1)
+        assert row is not None
+        assert row.execution_id == "exec-1"
+        assert row.status == "pending"
+        assert row.retryable is False
 
 
 def test_audit_events_are_listed_newest_first(session):
@@ -80,7 +123,7 @@ def test_typed_decision_and_risk_are_serialized_for_audit(session):
 
     events = service.list_events()
     assert events == []
-    assert session.execute(select(SchemaVersion)).scalar_one().version == 1
+    assert session.execute(select(SchemaVersion)).scalar_one().version == 2
 
 
 def test_mcp_evidence_is_persisted_without_authorization_header(session):
