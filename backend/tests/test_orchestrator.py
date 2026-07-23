@@ -148,35 +148,36 @@ class FakeKeeperHub:
         return self.schemas[tool_name]
 
     def _with_invocation(
-        self, receipt: ExecutionReceipt, tool_name: str, arguments: dict
+        self, receipt: ExecutionReceipt, transport: str, operation: str, arguments: dict
     ) -> ExecutionReceipt:
         return receipt.model_copy(
-            update={"raw": {**receipt.raw, "invocation": {"tool_name": tool_name, "arguments": arguments}}}
+            update={
+                "raw": {
+                    **receipt.raw,
+                    "invocation": {
+                        "transport": transport,
+                        "operation": operation,
+                        "arguments": arguments,
+                    },
+                }
+            }
         )
 
     async def simulate(self, request) -> ExecutionReceipt:
         self.calls.append(Call("simulate", request))
-        return self._with_invocation(
-            self.simulation,
-            "execute_transfer",
-            {
-                "network": "sepolia",
-                "recipientAddress": request.recipient,
-                "amount": str(request.amount),
-                "simulate": True,
-            },
-        )
+        return self.simulation
 
     async def execute(self, request) -> ExecutionReceipt:
         self.calls.append(Call("execute", request))
         return self._with_invocation(
             self.execution,
+            "mcp",
             "execute_transfer",
             {
-                "network": "sepolia",
-                "recipientAddress": request.recipient,
+                "chain_id": str(request.chain_id),
+                "to_address": request.recipient,
                 "amount": str(request.amount),
-                "simulate": False,
+                "idempotency_key": request.idempotency_key,
             },
         )
 
@@ -187,8 +188,9 @@ class FakeKeeperHub:
         )
         return self._with_invocation(
             receipt,
+            "mcp",
             "get_direct_execution_status",
-            {"executionId": execution_id},
+            {"execution_id": execution_id},
         )
 
 
@@ -337,7 +339,7 @@ async def test_hold_never_calls_keeperhub():
 
 
 @pytest.mark.asyncio
-async def test_simulated_only_path_records_mcp_evidence():
+async def test_simulated_only_path_does_not_fabricate_mcp_evidence():
     harness = orchestrator_harness(simulation=simulated_receipt())
 
     result = await harness.orchestrator.execute(ExecuteAgentRequest(mode="simulate"))
@@ -345,7 +347,7 @@ async def test_simulated_only_path_records_mcp_evidence():
     assert result.outcome == "simulated_only"
     assert [call.name for call in harness.keeperhub.calls] == ["simulate"]
     assert harness.keeperhub.calls[0].payload.idempotency_key == "decision-1"
-    assert harness.audit.executions[-1].tool_name == "execute_transfer"
+    assert harness.audit.executions == []
     assert "KEEPERHUB_SIMULATION_PASSED" in harness.audit.event_types
 
 
@@ -481,10 +483,43 @@ async def test_live_execution_polls_to_completed():
     ]
     assert [entry.tool_name for entry in harness.audit.executions] == [
         "execute_transfer",
-        "execute_transfer",
         "get_direct_execution_status",
         "get_direct_execution_status",
     ]
+
+
+@pytest.mark.asyncio
+async def test_live_mcp_and_status_audit_evidence_uses_standardized_invocations():
+    recipient = "0x1111111111111111111111111111111111111111"
+    approved = safe_decision().model_copy(update={"target_address": recipient})
+    harness = orchestrator_harness(
+        decision=approved,
+        server_live=True,
+        execution=pending_receipt("direct_1"),
+        statuses=[completed_receipt("direct_1", "0xabc")],
+    )
+    confirmed_decision_id = approve_decision(harness, approved)
+
+    await harness.orchestrator.execute(
+        ExecuteAgentRequest(
+            mode="live",
+            confirm_live_execution=True,
+            confirmed_decision_id=confirmed_decision_id,
+        )
+    )
+
+    submission, status = harness.audit.executions[-2:]
+    assert submission.transport == "mcp"
+    assert submission.tool_name == "execute_transfer"
+    assert submission.arguments == {
+        "chain_id": "11155111",
+        "to_address": recipient,
+        "amount": "0.1",
+        "idempotency_key": "decision-1",
+    }
+    assert status.transport == "mcp"
+    assert status.tool_name == "get_direct_execution_status"
+    assert status.arguments == {"execution_id": "direct_1"}
 
 
 @pytest.mark.asyncio
@@ -569,11 +604,9 @@ async def test_audit_execution_rows_hash_the_discovered_tool_schemas():
 
     assert [row.tool_name for row in rows] == [
         "execute_transfer",
-        "execute_transfer",
         "get_direct_execution_status",
     ]
     assert [row.tool_schema_hash for row in rows] == [
-        schema_hash(keeperhub.schemas["execute_transfer"]),
         schema_hash(keeperhub.schemas["execute_transfer"]),
         schema_hash(keeperhub.schemas["get_direct_execution_status"]),
     ]

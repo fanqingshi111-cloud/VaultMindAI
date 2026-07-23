@@ -66,15 +66,18 @@ class AuditService:
         receipt: ExecutionReceipt,
         *,
         decision_id: str,
+        transport: str,
         tool_name: str,
         tool_schema: dict[str, Any],
         arguments: dict[str, Any],
         created_at: datetime | None = None,
     ) -> KeeperHubExecution:
+        if transport not in {"keeperhub_rest", "mcp"}:
+            raise ValueError(f"Unsupported KeeperHub transport: {transport}")
         schema_json = _json(tool_schema)
         row = KeeperHubExecution(
             decision_id=decision_id,
-            transport="mcp",
+            transport=transport,
             tool_name=tool_name,
             tool_schema_hash=hashlib.sha256(schema_json.encode("utf-8")).hexdigest(),
             sanitized_arguments_json=_json(arguments),

@@ -8,6 +8,7 @@ from app.database import init_database, make_engine
 from app.models import KeeperHubExecution, SchemaVersion
 from app.schemas import AgentDecision, ExecutionReceipt, RiskCheck, RiskEvaluation
 from app.services.audit import AuditService
+from app.services.simulation import REST_SIMULATION_CONTRACT
 
 
 def dt(offset: int) -> datetime:
@@ -134,6 +135,7 @@ def test_mcp_evidence_is_persisted_without_authorization_header(session):
     service.record_execution(
         ExecutionReceipt(execution_id="exec-1", status="completed", raw={}),
         decision_id="decision-1",
+        transport="mcp",
         tool_name="execute_transfer",
         tool_schema={"type": "object"},
         arguments={"Authorization": "Bearer never-store", "amount": "0.0001"},
@@ -148,11 +150,38 @@ def test_mcp_evidence_is_persisted_without_authorization_header(session):
     assert "never-store" not in row.sanitized_arguments_json
 
 
+def test_rest_simulation_evidence_is_persisted_without_credentials(session):
+    service = AuditService(session)
+    row = service.record_execution(
+        ExecutionReceipt(
+            status="simulated",
+            raw={"Authorization": "Bearer kh_secret"},
+        ),
+        decision_id="dec-1",
+        transport="keeperhub_rest",
+        tool_name="execute_transfer_simulation",
+        tool_schema=REST_SIMULATION_CONTRACT,
+        arguments={
+            "chainId": "11155111",
+            "recipientAddress": "0x1111111111111111111111111111111111111111",
+            "amount": "0.0001",
+            "simulate": True,
+        },
+    )
+    session.commit()
+
+    assert row.transport == "keeperhub_rest"
+    assert row.tool_name == "execute_transfer_simulation"
+    assert "Authorization" not in row.sanitized_arguments_json
+    assert "kh_" not in row.raw_result_json
+
+
 def test_update_execution_state_updates_latest_matching_execution_and_persists_retryable(session):
     service = AuditService(session)
     service.record_execution(
         ExecutionReceipt(execution_id="exec-1", status="pending", raw={"first": True}),
         decision_id="decision-1",
+        transport="mcp",
         tool_name="execute_transfer",
         tool_schema={"type": "object"},
         arguments={"simulate": False},
@@ -161,6 +190,7 @@ def test_update_execution_state_updates_latest_matching_execution_and_persists_r
     service.record_execution(
         ExecutionReceipt(execution_id="exec-1", status="running", raw={"second": True}),
         decision_id="decision-1",
+        transport="mcp",
         tool_name="get_direct_execution_status",
         tool_schema={"type": "object"},
         arguments={"executionId": "exec-1"},
@@ -225,6 +255,7 @@ def test_execution_evidence_omits_nested_sensitive_key_variants_but_keeps_asset_
             raw={"nested": [sensitive_values, {"token": "ETH"}]},
         ),
         decision_id="decision-1",
+        transport="mcp",
         tool_name="execute_transfer",
         tool_schema={"type": "object"},
         arguments={

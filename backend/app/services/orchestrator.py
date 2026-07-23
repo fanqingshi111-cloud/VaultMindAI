@@ -145,7 +145,6 @@ class TreasuryOrchestrator:
         self._record_execution(
             simulation,
             decision,
-            tool_name="execute_transfer",
             tool_schema=transfer_schema,
         )
         if simulation.status == "failed":
@@ -242,7 +241,6 @@ class TreasuryOrchestrator:
             self._record_execution(
                 receipt,
                 decision,
-                tool_name="execute_transfer",
                 tool_schema=transfer_schema,
             )
             self._record_event(
@@ -298,7 +296,6 @@ class TreasuryOrchestrator:
             self._record_execution(
                 last_receipt,
                 decision,
-                tool_name="get_direct_execution_status",
                 tool_schema=status_schema,
             )
             if last_receipt.status in {"completed", "failed"}:
@@ -371,20 +368,23 @@ class TreasuryOrchestrator:
         receipt: ExecutionReceipt,
         decision: AgentDecision,
         *,
-        tool_name: str,
         tool_schema: dict[str, Any],
     ) -> None:
         invocation = receipt.raw.get("invocation")
         if (
             not isinstance(invocation, dict)
-            or invocation.get("tool_name") != tool_name
+            or set(invocation) != {"transport", "operation", "arguments"}
+            or invocation.get("transport") not in {"keeperhub_rest", "mcp"}
+            or not isinstance(invocation.get("operation"), str)
+            or not invocation["operation"]
             or not isinstance(invocation.get("arguments"), dict)
         ):
             return
         self._audit.record_execution(
             receipt,
             decision_id=decision.id,
-            tool_name=tool_name,
+            transport=invocation["transport"],
+            tool_name=invocation["operation"],
             tool_schema=tool_schema,
             arguments=invocation["arguments"],
         )
