@@ -86,9 +86,7 @@ export default function App({ api = apiClient }: Props) {
       const nextResult = await api.execute({
         mode,
         confirm_live_execution: mode === 'live',
-        ...(mode === 'live' && analysis
-          ? { confirmed_decision_id: analysis.decision.id }
-          : {}),
+        ...(analysis ? { confirmed_decision_id: analysis.decision.id } : {}),
       })
       setResult(nextResult)
       setAnalysis({ decision: nextResult.decision, risk_preview: nextResult.risk_evaluation })

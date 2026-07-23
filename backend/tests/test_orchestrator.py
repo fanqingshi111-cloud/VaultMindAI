@@ -309,7 +309,7 @@ async def test_executable_non_transfer_decision_is_fail_closed_before_mcp():
     decision = safe_decision().model_copy(update={"action": "SUPPLY_TO_PROTOCOL"})
     harness = orchestrator_harness(decision=decision)
 
-    result = await harness.orchestrator.execute(ExecuteAgentRequest(mode="live", confirm_live_execution=True))
+    result = await harness.orchestrator.execute(ExecuteAgentRequest(mode="simulate"))
 
     assert result.outcome == "blocked"
     assert harness.keeperhub.calls == []
@@ -489,7 +489,7 @@ async def test_audit_events_record_snapshot_then_simulation_then_submission():
 
 @pytest.mark.parametrize(
     ("server_live", "mode", "confirmed"),
-    [(False, "live", True), (True, "live", False), (True, "simulate", True)],
+    [(True, "live", False), (True, "simulate", True)],
 )
 @pytest.mark.asyncio
 async def test_live_requires_all_three_gates(server_live, mode, confirmed):
@@ -501,6 +501,23 @@ async def test_live_requires_all_three_gates(server_live, mode, confirmed):
 
     assert result.outcome == "simulated_only"
     assert "execute" not in [call.name for call in harness.keeperhub.calls]
+
+
+@pytest.mark.asyncio
+async def test_server_live_disabled_simulates_valid_confirmed_decision_without_submission():
+    harness = orchestrator_harness(server_live=False, simulation=simulated_receipt())
+    confirmed_decision_id = approve_decision(harness)
+
+    result = await harness.orchestrator.execute(
+        ExecuteAgentRequest(
+            mode="live",
+            confirm_live_execution=True,
+            confirmed_decision_id=confirmed_decision_id,
+        )
+    )
+
+    assert result.outcome == "simulated_only"
+    assert [call.name for call in harness.keeperhub.calls] == ["simulate"]
 
 
 @pytest.mark.asyncio
@@ -565,6 +582,26 @@ async def test_live_executes_the_exact_previously_analyzed_decision():
     assert result.decision == approved
     assert submitted.recipient == approved.target_address
     assert submitted.amount == approved.amount
+
+
+@pytest.mark.asyncio
+async def test_simulate_uses_the_exact_previously_analyzed_decision_when_referenced():
+    approved = safe_decision()
+    changed = approved.model_copy(
+        update={"id": "decision-changed", "target_address": "0xdifferent", "amount": Decimal("0.2")}
+    )
+    audit = FakeAudit()
+    audit.decisions.append(approved)
+    harness = orchestrator_harness(decision=changed, audit=audit)
+
+    result = await harness.orchestrator.execute(
+        ExecuteAgentRequest(mode="simulate", confirmed_decision_id=approved.id)
+    )
+
+    simulated = next(call.payload for call in harness.keeperhub.calls if call.name == "simulate")
+    assert result.decision == approved
+    assert simulated.recipient == approved.target_address
+    assert simulated.amount == approved.amount
 
 
 @pytest.mark.asyncio

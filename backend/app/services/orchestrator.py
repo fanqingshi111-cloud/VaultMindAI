@@ -83,9 +83,13 @@ class TreasuryOrchestrator:
         return AnalyzeResponse(decision=decision, risk_preview=risk_preview)
 
     async def execute(self, request: ExecuteAgentRequest) -> ExecuteAgentResponse:
-        if self._live_submission_requested(request):
-            if request.confirmed_decision_id is None:
-                raise ConfirmedDecisionUnavailable("Confirmed decision is unavailable")
+        if (
+            request.mode == "live"
+            and request.confirm_live_execution
+            and request.confirmed_decision_id is None
+        ):
+            raise ConfirmedDecisionUnavailable("Confirmed decision is unavailable")
+        if request.confirmed_decision_id is not None:
             decision = self._audit.get_decision(request.confirmed_decision_id)
             if decision is None:
                 raise ConfirmedDecisionUnavailable("Confirmed decision is unavailable")
@@ -95,7 +99,7 @@ class TreasuryOrchestrator:
             )
             self._record_event(
                 "CONFIRMED_DECISION_LOADED",
-                "The previously audited decision was loaded for live execution.",
+                "The previously audited decision was loaded for execution.",
                 decision_id=decision.id,
             )
             self._record_risk(risk_evaluation)

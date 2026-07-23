@@ -22,6 +22,7 @@ export function AgentDecision({ analysis }: Props) {
         <>
           <div className="decision-action">{decision.action}</div>
           <dl className="detail-grid">
+            <div className="wide"><dt>Decision ID</dt><dd className="mono break-all">{decision.id}</dd></div>
             <div><dt>Amount</dt><dd>{decision.amount} {decision.token}</dd></div>
             <div><dt>Chain</dt><dd>{decision.chain_id === 11155111 ? 'Sepolia · 11155111' : decision.chain_id}</dd></div>
             <div className="wide"><dt>Recipient</dt><dd className="mono break-all">{decision.target_address ?? 'None'}</dd></div>

@@ -93,6 +93,20 @@ describe('VaultMind operator dashboard', () => {
     })
   })
 
+  it('simulates the exact analyzed decision when one is displayed', async () => {
+    const api = fakeApi()
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Simulate' }))
+
+    expect(api.execute).toHaveBeenLastCalledWith({
+      mode: 'simulate',
+      confirm_live_execution: false,
+      confirmed_decision_id: 'decision-1',
+    })
+  })
+
   it('keeps live execution disabled when risk blocks the analyzed decision', async () => {
     const allowed = await fakeApi().analyze()
     const api = fakeApi({
@@ -143,5 +157,58 @@ describe('VaultMind operator dashboard', () => {
       confirm_live_execution: true,
       confirmed_decision_id: 'decision-1',
     })
+  })
+
+  it('shows decision correlation and keeps modal keyboard focus contained', async () => {
+    const api = fakeApi({
+      health: vi.fn().mockResolvedValue({
+        status: 'ok',
+        live_enabled: true,
+        mcp: { required_tools: [], ready: true, missing_tools: [], error: null },
+      }),
+      audit: vi.fn().mockResolvedValue([{
+        id: 1,
+        event_type: 'AGENT_DECISION_CREATED',
+        message: 'Decision recorded.',
+        decision_id: 'decision-1',
+        correlation_id: null,
+        created_at: '2026-07-23T00:00:00Z',
+      }]),
+    })
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+    expect(screen.getByText('decision-1')).toBeVisible()
+    expect(screen.getByText('decision: decision-1')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Live Execute' }))
+
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Live Execute' })).toHaveFocus()
+  })
+
+  it('shows persisted simulation evidence after reload', async () => {
+    const api = fakeApi({
+      executions: vi.fn().mockResolvedValue([{
+        id: 1,
+        decision_id: 'decision-1',
+        transport: 'mcp',
+        tool_name: 'execute_transfer',
+        tool_schema_hash: 'a'.repeat(64),
+        execution_id: null,
+        transaction_hash: null,
+        transaction_link: null,
+        gas_used_wei: null,
+        status: 'simulated',
+        error: null,
+        retryable: false,
+        created_at: '2026-07-23T00:00:00Z',
+      }]),
+    })
+    render(<App api={api as never} />)
+
+    const explorer = await screen.findByRole('heading', { name: 'Transaction explorer' })
+    expect(within(explorer.closest('section')!).getByText('Passed')).toBeVisible()
   })
 })

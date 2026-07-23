@@ -15,7 +15,12 @@ export function AuditTimeline({ events }: { events: AuditEvent[] }) {
           {events.map((event) => (
             <li key={event.id}>
               <time dateTime={event.created_at}>{new Date(event.created_at).toLocaleTimeString()}</time>
-              <div><strong>{event.event_type}</strong><p>{event.message}</p>{event.correlation_id && <code>{event.correlation_id}</code>}</div>
+              <div>
+                <strong>{event.event_type}</strong>
+                <p>{event.message}</p>
+                {event.decision_id && <code>decision: {event.decision_id}</code>}
+                {event.correlation_id && <code>correlation: {event.correlation_id}</code>}
+              </div>
             </li>
           ))}
         </ol>

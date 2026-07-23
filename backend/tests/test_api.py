@@ -182,7 +182,6 @@ async def test_simulation_failure_is_returned_truthfully_and_persisted():
 @pytest.mark.parametrize(
     ("live_enabled", "payload"),
     [
-        (False, {"mode": "live", "confirm_live_execution": True}),
         (True, {"mode": "live", "confirm_live_execution": False}),
         (True, {"mode": "simulate", "confirm_live_execution": True}),
     ],
@@ -192,6 +191,27 @@ async def test_live_execution_requires_all_three_gates(live_enabled, payload):
 
     async with make_client(keeperhub=keeperhub, live_enabled=live_enabled) as client:
         response = await client.post("/agent/execute", json=payload)
+
+    assert response.status_code == 200
+    assert response.json()["outcome"] == "simulated_only"
+    assert keeperhub.calls == ["simulate"]
+
+
+async def test_live_disabled_simulates_a_valid_confirmed_decision_without_submission():
+    keeperhub = FakeKeeperHub()
+    async with make_client(keeperhub=keeperhub, live_enabled=False) as client:
+        analyzed = await client.post(
+            "/agent/analyze",
+            json={"risk_profile": "MEDIUM", "objective": "Confirm simulation only"},
+        )
+        response = await client.post(
+            "/agent/execute",
+            json={
+                "mode": "live",
+                "confirm_live_execution": True,
+                "confirmed_decision_id": analyzed.json()["decision"]["id"],
+            },
+        )
 
     assert response.status_code == 200
     assert response.json()["outcome"] == "simulated_only"
@@ -210,8 +230,9 @@ async def test_execute_returns_safe_503_when_mcp_is_not_ready():
     assert "test-api-key" not in response.text
 
 
-async def test_live_rejects_an_unknown_confirmed_decision():
-    async with make_client(live_enabled=True) as client:
+@pytest.mark.parametrize("live_enabled", [False, True])
+async def test_live_rejects_an_unknown_confirmed_decision(live_enabled):
+    async with make_client(live_enabled=live_enabled) as client:
         response = await client.post(
             "/agent/execute",
             json={
@@ -248,8 +269,9 @@ async def test_live_executes_the_exact_decision_returned_by_analyze():
     assert keeperhub.calls == ["simulate", "execute"]
 
 
-async def test_live_rejects_a_missing_confirmed_decision_id():
-    async with make_client(live_enabled=True) as client:
+@pytest.mark.parametrize("live_enabled", [False, True])
+async def test_live_rejects_a_missing_confirmed_decision_id(live_enabled):
+    async with make_client(live_enabled=live_enabled) as client:
         response = await client.post(
             "/agent/execute",
             json={"mode": "live", "confirm_live_execution": True},
