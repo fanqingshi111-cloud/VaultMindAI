@@ -24,6 +24,17 @@ REST_SIMULATION_CONTRACT = {
 }
 
 _ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
+_RESPONSE_EVIDENCE_FIELDS = (
+    "success",
+    "status",
+    "from",
+    "to",
+    "value",
+    "gasEstimate",
+    "wouldRevert",
+    "revertReason",
+    "error",
+)
 
 
 class KeeperHubSimulationClient:
@@ -97,7 +108,7 @@ class KeeperHubSimulationClient:
             return self._attach_invocation(
                 self._failed(
                     f"KeeperHub simulation returned HTTP {response.status_code}",
-                    raw={"response": self._response_evidence(response)},
+                    raw={"response": self._http_response_evidence(response)},
                     retryable=response.status_code == 429,
                 ),
                 invocation,
@@ -108,7 +119,7 @@ class KeeperHubSimulationClient:
             return self._attach_invocation(
                 self._failed(
                     "KeeperHub simulation returned malformed JSON",
-                    raw={"response": self._response_evidence(response)},
+                    raw={"response": self._http_response_evidence(response)},
                 ),
                 invocation,
             )
@@ -118,7 +129,7 @@ class KeeperHubSimulationClient:
             )
 
         validation_error = self._response_error(payload, recipient=request.recipient, wei=wei)
-        raw = {"response": sanitize_payload(payload)}
+        raw = {"response": self._response_evidence(payload)}
         if validation_error is not None:
             return self._attach_invocation(self._failed(validation_error, raw=raw), invocation)
         return self._attach_invocation(
@@ -192,13 +203,31 @@ class KeeperHubSimulationClient:
             return "gas estimate must be a positive integer string"
         return None
 
-    @staticmethod
-    def _response_evidence(response: httpx.Response) -> dict[str, Any]:
+    def _http_response_evidence(self, response: httpx.Response) -> dict[str, Any]:
         try:
             body: Any = response.json()
         except (json.JSONDecodeError, ValueError):
-            body = None
-        return {"status_code": response.status_code, "body": sanitize_payload(body)}
+            body = {}
+        return self._response_evidence(body)
+
+    def _response_evidence(self, payload: Any) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            return {}
+        sanitized = sanitize_payload(
+            {key: payload[key] for key in _RESPONSE_EVIDENCE_FIELDS if key in payload}
+        )
+        return self._redact_api_key(sanitized) if isinstance(sanitized, dict) else {}
+
+    def _redact_api_key(self, value: Any) -> Any:
+        secret = self._settings.keeperhub_api_key
+        api_key = secret.get_secret_value() if secret is not None else ""
+        if isinstance(value, str):
+            return value.replace(api_key, "[REDACTED]") if api_key else value
+        if isinstance(value, dict):
+            return {key: self._redact_api_key(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._redact_api_key(item) for item in value]
+        return value
 
     @staticmethod
     def _failed(

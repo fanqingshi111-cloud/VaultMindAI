@@ -254,3 +254,39 @@ async def test_simulate_matches_configured_recipient_case_insensitively():
 
     assert receipt.status == "simulated"
     assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_simulate_allowlists_and_redacts_rest_response_evidence():
+    payload = SUCCESS | {
+        "token": "kh_test",
+        "simulatedReturnValue": "kh_test",
+        "revertReason": "upstream returned kh_test",
+        "arbitrary": {"nested": "kh_test"},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=payload)
+
+    receipt = await KeeperHubSimulationClient(
+        configured_settings(), transport=httpx.MockTransport(handler)
+    ).simulate(execution_request())
+    serialized = json.dumps(receipt.raw)
+
+    assert receipt.status == "simulated"
+    assert set(receipt.raw["response"]) == {
+        "success",
+        "status",
+        "from",
+        "to",
+        "value",
+        "gasEstimate",
+        "wouldRevert",
+        "revertReason",
+    }
+    assert receipt.raw["response"]["revertReason"] == "upstream returned [REDACTED]"
+    assert "kh_test" not in serialized
+    assert "Authorization" not in serialized
+    assert "token" not in serialized
+    assert "simulatedReturnValue" not in serialized
+    assert "arbitrary" not in serialized
