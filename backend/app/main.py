@@ -36,7 +36,11 @@ from app.services.mcp_client import McpSessionFactory
 from app.services.orchestrator import ConfirmedDecisionUnavailable, TreasuryOrchestrator
 from app.services.portfolio import PortfolioService
 from app.services.risk import RiskEngine
-from app.services.simulation import KeeperHubSimulationClient
+from app.services.simulation import (
+    REST_SIMULATION_PUBLIC_ENDPOINT,
+    KeeperHubSimulationClient,
+    RestSimulationEndpoint,
+)
 
 
 class McpReadinessResponse(BaseModel):
@@ -49,7 +53,7 @@ class McpReadinessResponse(BaseModel):
 class SimulationReadinessResponse(BaseModel):
     transport: Literal["keeperhub_rest"] = "keeperhub_rest"
     configured: bool
-    endpoint: Literal["/api/execute/transfer"] = "/api/execute/transfer"
+    endpoint: RestSimulationEndpoint = REST_SIMULATION_PUBLIC_ENDPOINT
 
 
 class HealthResponse(BaseModel):

@@ -2,7 +2,7 @@ from copy import deepcopy
 from decimal import Decimal
 import json
 import re
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -12,6 +12,9 @@ from app.schemas import ExecutionReceipt, ExecutionRequest
 
 
 REST_SIMULATION_OPERATION = "execute_transfer_simulation"
+RestSimulationEndpoint = Literal["/api/execute/transfer"]
+REST_SIMULATION_PUBLIC_ENDPOINT: RestSimulationEndpoint = "/api/execute/transfer"
+REST_SIMULATION_PATH = REST_SIMULATION_PUBLIC_ENDPOINT.removeprefix("/api")
 REST_SIMULATION_CONTRACT = {
     "type": "object",
     "required": ["chainId", "recipientAddress", "amount", "simulate"],
@@ -82,7 +85,7 @@ class KeeperHubSimulationClient:
             "operation": REST_SIMULATION_OPERATION,
             "arguments": body,
         }
-        url = f"{str(self._settings.keeperhub_direct_api_url).rstrip('/')}/execute/transfer"
+        url = f"{str(self._settings.keeperhub_direct_api_url).rstrip('/')}{REST_SIMULATION_PATH}"
         headers = {
             "Authorization": f"Bearer {self._settings.keeperhub_api_key.get_secret_value().strip()}"
         }
