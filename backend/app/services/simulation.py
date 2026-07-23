@@ -220,7 +220,7 @@ class KeeperHubSimulationClient:
 
     def _redact_api_key(self, value: Any) -> Any:
         secret = self._settings.keeperhub_api_key
-        api_key = secret.get_secret_value() if secret is not None else ""
+        api_key = secret.get_secret_value().strip() if secret is not None else ""
         if isinstance(value, str):
             return value.replace(api_key, "[REDACTED]") if api_key else value
         if isinstance(value, dict):

@@ -35,10 +35,12 @@ def execution_request() -> ExecutionRequest:
     )
 
 
-def configured_settings(*, recipient: str | None = RECIPIENT) -> Settings:
+def configured_settings(
+    *, recipient: str | None = RECIPIENT, api_key: str = "kh_test"
+) -> Settings:
     return Settings(
         _env_file=None,
-        keeperhub_api_key="kh_test",
+        keeperhub_api_key=api_key,
         demo_recipient_address=recipient,
     )
 
@@ -290,3 +292,23 @@ async def test_simulate_allowlists_and_redacts_rest_response_evidence():
     assert "token" not in serialized
     assert "simulatedReturnValue" not in serialized
     assert "arbitrary" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_simulate_redacts_normalized_api_key_from_retained_evidence():
+    captured: list[httpx.Request] = []
+    payload = SUCCESS | {"revertReason": "kh_test"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json=payload)
+
+    receipt = await KeeperHubSimulationClient(
+        configured_settings(api_key=" kh_test "), transport=httpx.MockTransport(handler)
+    ).simulate(execution_request())
+    serialized = json.dumps(receipt.raw)
+
+    assert receipt.status == "simulated"
+    assert captured[0].headers["Authorization"] == "Bearer kh_test"
+    assert "kh_test" not in serialized
+    assert "Authorization" not in serialized
