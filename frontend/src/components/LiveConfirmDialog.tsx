@@ -17,6 +17,10 @@ export function LiveConfirmDialog({ recipient, pending, onCancel, onConfirm }: P
     return () => previouslyFocused?.focus()
   }, [])
 
+  useEffect(() => {
+    if (pending) dialogRef.current?.focus()
+  }, [pending])
+
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     if (event.key === 'Escape' && !pending) {
       event.preventDefault()
@@ -27,7 +31,11 @@ export function LiveConfirmDialog({ recipient, pending, onCancel, onConfirm }: P
     const focusable = Array.from(
       dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? [],
     )
-    if (focusable.length === 0) return
+    if (focusable.length === 0) {
+      event.preventDefault()
+      dialogRef.current?.focus()
+      return
+    }
     const first = focusable[0]
     const last = focusable[focusable.length - 1]
     if (event.shiftKey && document.activeElement === first) {
@@ -48,6 +56,7 @@ export function LiveConfirmDialog({ recipient, pending, onCancel, onConfirm }: P
         aria-modal="true"
         aria-labelledby="live-dialog-title"
         aria-describedby="live-dialog-description"
+        tabIndex={-1}
         onKeyDown={handleKeyDown}
       >
         <p className="eyebrow danger">Irreversible action</p>

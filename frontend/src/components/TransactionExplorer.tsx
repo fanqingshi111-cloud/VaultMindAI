@@ -11,13 +11,18 @@ export function TransactionExplorer({ result, executions }: Props) {
   const persisted = executions[0]
   const receipt = result?.execution_receipt
   const toolName = persisted?.tool_name ?? receipt?.raw.invocation?.tool_name
+  const relevantDecisionId = result?.decision.id ?? persisted?.decision_id
   const simulationPassed =
     result?.outcome === 'simulated_only'
     || result?.outcome === 'pending'
     || result?.outcome === 'running'
     || result?.outcome === 'completed'
     || receipt?.status === 'simulated'
-    || executions.some((execution) => execution.status === 'simulated')
+    || executions.some(
+      (execution) =>
+        execution.decision_id === relevantDecisionId
+        && execution.status === 'simulated',
+    )
   return (
     <section className="panel explorer" aria-labelledby="explorer-title">
       <div className="panel-heading">

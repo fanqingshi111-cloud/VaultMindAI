@@ -211,4 +211,54 @@ describe('VaultMind operator dashboard', () => {
     const explorer = await screen.findByRole('heading', { name: 'Transaction explorer' })
     expect(within(explorer.closest('section')!).getByText('Passed')).toBeVisible()
   })
+
+  it('keeps focus inside the dialog while a live submission is pending', async () => {
+    const api = fakeApi({
+      health: vi.fn().mockResolvedValue({
+        status: 'ok',
+        live_enabled: true,
+        mcp: { required_tools: [], ready: true, missing_tools: [], error: null },
+      }),
+      execute: vi.fn().mockReturnValue(new Promise(() => undefined)),
+    })
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Live Execute' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm live execution' }))
+
+    const dialog = screen.getByRole('dialog')
+    await waitFor(() => expect(dialog).toHaveFocus())
+    await userEvent.tab()
+    expect(dialog).toHaveFocus()
+  })
+
+  it('does not reuse simulation evidence from a different decision', async () => {
+    const record = {
+      id: 2,
+      decision_id: 'decision-2',
+      transport: 'mcp',
+      tool_name: 'execute_transfer',
+      tool_schema_hash: 'b'.repeat(64),
+      execution_id: 'execution-2',
+      transaction_hash: '0xabc',
+      transaction_link: null,
+      gas_used_wei: '21000',
+      status: 'completed',
+      error: null,
+      retryable: false,
+      created_at: '2026-07-23T00:01:00Z',
+    }
+    const api = fakeApi({
+      executions: vi.fn().mockResolvedValue([
+        record,
+        { ...record, id: 1, decision_id: 'decision-1', status: 'simulated' },
+      ]),
+    })
+    render(<App api={api as never} />)
+
+    const explorer = await screen.findByRole('heading', { name: 'Transaction explorer' })
+    const simulationLabel = within(explorer.closest('section')!).getByText('Simulation')
+    expect(simulationLabel.nextElementSibling).toHaveTextContent('—')
+  })
 })
