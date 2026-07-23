@@ -32,7 +32,8 @@ class FakeKeeperHub:
             update={
                 "raw": {
                     "invocation": {
-                        "tool_name": "execute_transfer",
+                        "transport": "mcp",
+                        "operation": "execute_transfer",
                         "arguments": {"simulate": True},
                     }
                 }
