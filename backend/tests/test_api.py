@@ -44,13 +44,17 @@ class FakeKeeperHub:
 class FakeSimulator:
     contract_schema = REST_SIMULATION_CONTRACT
 
-    def __init__(self, receipt: ExecutionReceipt | None = None) -> None:
+    def __init__(
+        self, receipt: ExecutionReceipt | None = None, *, configured: bool = True
+    ) -> None:
         self.calls: list[str] = []
+        self.is_configured = configured
         self.receipt = receipt or ExecutionReceipt(
             status="simulated",
             gas_estimate="21000",
             sender_address=SENDER,
             raw={
+                "response": {"gasEstimate": "21000", "from": SENDER},
                 "invocation": {
                     "transport": "keeperhub_rest",
                     "operation": "execute_transfer_simulation",
@@ -130,9 +134,21 @@ async def test_health_exposes_mcp_readiness_without_secrets():
         response = await client.get("/health")
 
     assert response.status_code == 200
-    assert response.json()["mcp"]["required_tools"] == list(REQUIRED_TOOLS)
-    assert response.json()["mcp"]["ready"] is True
-    assert response.json()["live_enabled"] is False
+    assert response.json() == {
+        "status": "ok",
+        "simulation": {
+            "transport": "keeperhub_rest",
+            "configured": True,
+            "endpoint": "/api/execute/transfer",
+        },
+        "mcp": {
+            "required_tools": list(REQUIRED_TOOLS),
+            "ready": True,
+            "missing_tools": [],
+            "error": None,
+        },
+        "live_enabled": False,
+    }
     assert "test-api-key" not in response.text
     assert "api_key" not in response.text
 
@@ -197,6 +213,8 @@ async def test_execute_defaults_to_simulation_and_persists_correlated_records():
     assert len(executions.json()[0]["tool_schema_hash"]) == 64
     assert executions.json()[0]["transaction_link"] is None
     assert executions.json()[0]["gas_used_wei"] is None
+    assert executions.json()[0]["gas_estimate"] == "21000"
+    assert executions.json()[0]["sender_address"] == SENDER
     assert audit.status_code == 200
     assert any(event["decision_id"] == "api-decision" for event in audit.json())
 
@@ -277,16 +295,52 @@ async def test_live_disabled_simulates_a_valid_confirmed_decision_without_submis
     assert keeperhub.calls == []
 
 
-async def test_execute_returns_safe_503_when_mcp_is_not_ready():
+async def test_simulate_succeeds_when_mcp_is_not_ready_but_rest_is_configured():
     keeperhub = FakeKeeperHub()
     keeperhub.is_ready = False
 
     async with make_client(keeperhub=keeperhub) as client:
         response = await client.post("/agent/execute", json={"mode": "simulate"})
 
+    assert response.status_code == 200
+    assert response.json()["outcome"] == "simulated_only"
+
+
+async def test_live_returns_safe_503_when_mcp_is_not_ready():
+    keeperhub = FakeKeeperHub()
+    keeperhub.is_ready = False
+
+    async with make_client(keeperhub=keeperhub) as client:
+        response = await client.post("/agent/execute", json={"mode": "live"})
+
     assert response.status_code == 503
-    assert response.json()["detail"] == "KeeperHub MCP is not ready"
+    assert response.json()["detail"] == "KeeperHub MCP live execution is not ready"
     assert "test-api-key" not in response.text
+
+
+@pytest.mark.parametrize("mode", ["simulate", "live"])
+async def test_execute_returns_safe_503_when_rest_simulation_is_not_configured(mode):
+    async with make_client(simulator=FakeSimulator(configured=False)) as client:
+        response = await client.post("/agent/execute", json={"mode": mode})
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "KeeperHub REST simulation is not configured"
+    assert "test-api-key" not in response.text
+
+
+async def test_executions_return_none_for_malformed_historical_simulation_evidence():
+    async with make_client() as client:
+        executed = await client.post("/agent/execute", json={"mode": "simulate"})
+        app = client._transport.app
+        row = app.state.runtime.audit.list_executions()[0]
+        row.raw_result_json = "{malformed"
+        app.state.runtime.audit.commit()
+        executions = await client.get("/executions")
+
+    assert executed.status_code == 200
+    assert executions.status_code == 200
+    assert executions.json()[0]["gas_estimate"] is None
+    assert executions.json()[0]["sender_address"] is None
 
 
 @pytest.mark.parametrize("live_enabled", [False, True])

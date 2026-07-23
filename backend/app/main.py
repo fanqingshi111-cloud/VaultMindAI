@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 import json
+import re
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -45,8 +46,15 @@ class McpReadinessResponse(BaseModel):
     error: str | None = None
 
 
+class SimulationReadinessResponse(BaseModel):
+    transport: Literal["keeperhub_rest"] = "keeperhub_rest"
+    configured: bool
+    endpoint: Literal["/api/execute/transfer"] = "/api/execute/transfer"
+
+
 class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
+    simulation: SimulationReadinessResponse
     mcp: McpReadinessResponse
     live_enabled: bool
 
@@ -63,6 +71,8 @@ class ExecutionResponse(BaseModel):
     transaction_hash: str | None
     transaction_link: str | None
     gas_used_wei: str | None
+    gas_estimate: str | None = None
+    sender_address: str | None = None
     status: str
     error: str | None
     retryable: bool
@@ -119,6 +129,46 @@ def _mcp_readiness(keeperhub: Any) -> McpReadinessResponse:
         ready=ready,
         missing_tools=missing_tools,
         error=error if isinstance(error, str) else None,
+    )
+
+
+def _simulation_readiness(simulator: Any) -> SimulationReadinessResponse:
+    return SimulationReadinessResponse(
+        configured=bool(getattr(simulator, "is_configured", False))
+    )
+
+
+def _simulation_evidence(execution: KeeperHubExecution) -> tuple[str | None, str | None]:
+    """Expose only normalized REST simulation values from sanitized evidence."""
+    if execution.transport != "keeperhub_rest":
+        return None, None
+    try:
+        raw = json.loads(execution.raw_result_json)
+    except (TypeError, json.JSONDecodeError):
+        return None, None
+    if not isinstance(raw, dict) or not isinstance(raw.get("response"), dict):
+        return None, None
+    response = raw["response"]
+    gas_estimate = response.get("gasEstimate")
+    sender_address = response.get("from")
+    normalized_gas = (
+        gas_estimate
+        if isinstance(gas_estimate, str) and gas_estimate.isdigit() and int(gas_estimate) > 0
+        else None
+    )
+    normalized_sender = (
+        sender_address
+        if isinstance(sender_address, str)
+        and re.fullmatch(r"0x[0-9a-fA-F]{40}", sender_address)
+        else None
+    )
+    return normalized_gas, normalized_sender
+
+
+def _execution_response(execution: KeeperHubExecution) -> ExecutionResponse:
+    gas_estimate, sender_address = _simulation_evidence(execution)
+    return ExecutionResponse.model_validate(execution).model_copy(
+        update={"gas_estimate": gas_estimate, "sender_address": sender_address}
     )
 
 
@@ -237,8 +287,10 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
 
     @app.get("/health", response_model=HealthResponse)
     async def health(request: Request) -> HealthResponse:
+        current = runtime(request)
         return HealthResponse(
-            mcp=_mcp_readiness(runtime(request).keeperhub),
+            simulation=_simulation_readiness(current.simulator),
+            mcp=_mcp_readiness(current.keeperhub),
             live_enabled=settings.keeperhub_live_enabled,
         )
 
@@ -263,16 +315,27 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
         body: ExecuteAgentRequest, request: Request
     ) -> ExecuteAgentResponse:
         current = runtime(request)
-        if not _mcp_readiness(current.keeperhub).ready:
-            raise HTTPException(status_code=503, detail="KeeperHub MCP is not ready")
+        if not current.simulator.is_configured:
+            raise HTTPException(
+                status_code=503,
+                detail="KeeperHub REST simulation is not configured",
+            )
+        if body.mode == "live" and not _mcp_readiness(current.keeperhub).ready:
+            raise HTTPException(
+                status_code=503,
+                detail="KeeperHub MCP live execution is not ready",
+            )
         try:
             return await current.orchestrator.execute(body)
         except ConfirmedDecisionUnavailable as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/executions", response_model=list[ExecutionResponse])
-    async def executions(request: Request) -> list[KeeperHubExecution]:
-        return runtime(request).audit.list_executions()
+    async def executions(request: Request) -> list[ExecutionResponse]:
+        return [
+            _execution_response(execution)
+            for execution in runtime(request).audit.list_executions()
+        ]
 
     @app.get("/audit", response_model=list[AuditEventResponse])
     async def audit_events(request: Request) -> list[AuditEventResponse]:
