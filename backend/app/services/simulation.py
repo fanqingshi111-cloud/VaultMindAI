@@ -96,7 +96,10 @@ class KeeperHubSimulationClient:
                 timeout=self._timeout_seconds,
                 headers=headers,
             ) as client:
-                response = await client.post(url, json=body)
+                response = await client.post(
+                    url,
+                    json=body,
+                )
         except (httpx.TimeoutException, httpx.ConnectError):
             return self._attach_invocation(
                 self._failed("KeeperHub simulation connectivity failure", retryable=True),

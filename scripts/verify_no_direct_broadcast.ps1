@@ -101,17 +101,34 @@ if ($simulationContent) {
     if ($simulationContent -notmatch '"simulate"\s*:\s*True') {
         $findings.Add("$simulationPath [missing-strict-simulate-true]")
     }
-    if ($simulationContent -match '(?im)\b(?:client|httpx)\.(?:get|put|patch|delete|request)\s*\(') {
-        $findings.Add("$simulationPath [rest-status-or-broadcast-helper]")
-    }
     if ($simulationContent -match '(?im)^\s*async\s+def\s+(?:(?:get|poll|fetch)_[A-Za-z_]*(?:status|execution)|(?:status|execution)_[A-Za-z_]*(?:poll|request))\s*\(|\bbroadcast\b') {
         $findings.Add("$simulationPath [rest-status-or-broadcast-helper]")
     }
-    $postCalls = [regex]::Matches($simulationContent, '(?im)\bclient\.post\s*\([^\r\n]*\)')
-    foreach ($postCall in $postCalls) {
-        if ($postCall.Value -notmatch 'json\s*=\s*body') {
-            $findings.Add("$simulationPath [rest-request-without-verified-simulation-body]")
+    if ($simulationContent -match '(?i)\b(?:requests|aiohttp|urllib(?:3)?|websockets|socket)\b') {
+        $findings.Add("$simulationPath [alternate-network-client]")
+    }
+
+    # A multiline-safe allowlist: one and only one outbound HTTP method call is
+    # permitted, and it must be the simulation body's exact client.post call.
+    $methodCalls = [regex]::Matches(
+        $simulationContent,
+        '(?is)\b(?<receiver>[A-Za-z_][A-Za-z0-9_\.]*)\s*\.\s*(?<method>post|get|put|patch|delete|request|send|stream)\s*\('
+    )
+    $httpCalls = @(
+        $methodCalls | Where-Object {
+            $_.Groups["method"].Value -ne "get" -or
+            $_.Groups["receiver"].Value -ne "payload"
         }
+    )
+    $allowedSimulationCalls = [regex]::Matches(
+        $simulationContent,
+        '(?is)\bclient\s*\.\s*post\s*\(\s*url\s*,\s*json\s*=\s*body\s*,?\s*\)'
+    )
+    if ($httpCalls.Count -ne 1) {
+        $findings.Add("$simulationPath [unexpected-rest-http-call-count]")
+    }
+    if ($allowedSimulationCalls.Count -ne 1) {
+        $findings.Add("$simulationPath [rest-request-not-exact-client-post]")
     }
 }
 
