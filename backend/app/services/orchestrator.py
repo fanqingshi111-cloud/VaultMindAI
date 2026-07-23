@@ -280,6 +280,10 @@ class TreasuryOrchestrator:
         error: str,
     ) -> ExecuteAgentResponse:
         stopped = receipt.model_copy(update={"error": error, "retryable": True})
+        if stopped.execution_id is None:
+            raise LookupError("Cannot update monitoring state without an execution ID")
+        self._audit.update_execution_state(stopped.execution_id, stopped)
+        self._persist()
         self._record_event(
             event_type,
             "KeeperHub monitoring stopped without a terminal chain result.",

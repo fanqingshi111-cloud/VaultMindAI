@@ -79,9 +79,12 @@ class FakeAudit:
         self.event_types: list[str] = []
         self.events: list[SimpleNamespace] = []
         self.commits = 0
+        self.updated: list[tuple[str, ExecutionReceipt]] = []
+        self.update_counts_at_commit: list[int] = []
 
     def commit(self) -> None:
         self.commits += 1
+        self.update_counts_at_commit.append(len(self.updated))
 
     def record_decision(self, decision: AgentDecision) -> None:
         self.decisions.append(decision)
@@ -91,6 +94,14 @@ class FakeAudit:
 
     def record_execution(self, receipt: ExecutionReceipt, **kwargs) -> None:
         self.executions.append(SimpleNamespace(receipt=receipt, **kwargs))
+
+    def update_execution_state(self, execution_id: str, receipt: ExecutionReceipt) -> None:
+        for entry in reversed(self.executions):
+            if entry.receipt.execution_id == execution_id:
+                entry.receipt = receipt
+                self.updated.append((execution_id, receipt))
+                return
+        raise LookupError(f"No KeeperHub execution found for {execution_id}")
 
     def record_event(self, event_type: str, message: str, **kwargs) -> None:
         self.event_types.append(event_type)
@@ -422,6 +433,9 @@ async def test_unavailable_status_schema_preserves_pending_submission_without_st
     assert "get_status" not in [call.name for call in harness.keeperhub.calls]
     assert "KEEPERHUB_MONITORING_STOPPED" in harness.audit.event_types
     assert "KEEPERHUB_EXECUTION_FAILED" not in harness.audit.event_types
+    assert harness.audit.updated[-1][0] == "direct-1"
+    assert harness.audit.updated[-1][1] == result.execution_receipt
+    assert harness.audit.update_counts_at_commit[-1] == 1
 
 
 @pytest.mark.asyncio
@@ -550,6 +564,9 @@ async def test_poll_timeout_preserves_last_pending_state_and_is_retryable():
     assert result.execution_receipt.retryable is True
     assert result.execution_receipt.error == "KeeperHub status polling timed out"
     assert [call.name for call in harness.keeperhub.calls].count("execute") == 1
+    assert harness.audit.updated[-1][0] == "direct-1"
+    assert harness.audit.updated[-1][1] == result.execution_receipt
+    assert harness.audit.update_counts_at_commit[-1] == 1
 
 
 @pytest.mark.asyncio

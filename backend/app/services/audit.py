@@ -79,9 +79,33 @@ class AuditService:
             gas_used_wei=receipt.gas_used_wei,
             status=receipt.status,
             error=receipt.error,
+            retryable=receipt.retryable,
             **({"created_at": created_at} if created_at is not None else {}),
         )
         self._session.add(row)
+        return row
+
+    def update_execution_state(
+        self, execution_id: str, receipt: ExecutionReceipt
+    ) -> KeeperHubExecution:
+        """Update the newest persisted execution state without recording a new MCP call."""
+        row = self._session.scalar(
+            select(KeeperHubExecution)
+            .where(KeeperHubExecution.execution_id == execution_id)
+            .order_by(
+                desc(KeeperHubExecution.created_at), desc(KeeperHubExecution.id)
+            )
+            .limit(1)
+        )
+        if row is None:
+            raise LookupError(f"No KeeperHub execution found for {execution_id}")
+        row.status = receipt.status
+        row.error = receipt.error
+        row.retryable = receipt.retryable
+        row.transaction_hash = receipt.transaction_hash
+        row.transaction_link = receipt.transaction_link
+        row.gas_used_wei = receipt.gas_used_wei
+        row.raw_result_json = _json(receipt.raw)
         return row
 
     def record_event(

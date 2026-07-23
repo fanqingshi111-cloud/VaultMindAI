@@ -102,6 +102,54 @@ def test_mcp_evidence_is_persisted_without_authorization_header(session):
     assert "never-store" not in row.sanitized_arguments_json
 
 
+def test_update_execution_state_updates_latest_matching_execution_and_persists_retryable(session):
+    service = AuditService(session)
+    service.record_execution(
+        ExecutionReceipt(execution_id="exec-1", status="pending", raw={"first": True}),
+        decision_id="decision-1",
+        tool_name="execute_transfer",
+        tool_schema={"type": "object"},
+        arguments={"simulate": False},
+        created_at=dt(1),
+    )
+    service.record_execution(
+        ExecutionReceipt(execution_id="exec-1", status="running", raw={"second": True}),
+        decision_id="decision-1",
+        tool_name="get_direct_execution_status",
+        tool_schema={"type": "object"},
+        arguments={"executionId": "exec-1"},
+        created_at=dt(2),
+    )
+    service.commit()
+
+    updated = service.update_execution_state(
+        "exec-1",
+        ExecutionReceipt(
+            execution_id="exec-1",
+            status="running",
+            error="KeeperHub status polling timed out",
+            retryable=True,
+            raw={"second": True},
+        ),
+    )
+    service.commit()
+
+    rows = service.list_executions()
+    assert updated.id == rows[0].id
+    assert rows[0].status == "running"
+    assert rows[0].error == "KeeperHub status polling timed out"
+    assert rows[0].retryable is True
+    assert rows[0].raw_result_json == '{"second":true}'
+    assert rows[1].status == "pending"
+
+
+def test_update_execution_state_rejects_missing_execution(session):
+    with pytest.raises(LookupError, match="No KeeperHub execution found"):
+        AuditService(session).update_execution_state(
+            "missing", ExecutionReceipt(execution_id="missing", status="pending")
+        )
+
+
 def test_execution_evidence_omits_nested_sensitive_key_variants_but_keeps_asset_token(
     session,
 ):
