@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = None
     keeperhub_api_key: SecretStr | None = None
     keeperhub_mcp_url: AnyHttpUrl = "https://app.keeperhub.com/mcp"
+    keeperhub_direct_api_url: AnyHttpUrl = "https://app.keeperhub.com/api"
     keeperhub_live_enabled: bool = False
     default_chain_id: int = 11155111
     demo_token_symbol: str = "ETH"

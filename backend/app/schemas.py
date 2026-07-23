@@ -81,6 +81,8 @@ class ExecutionReceipt(ContractModel):
     transaction_hash: str | None = None
     transaction_link: str | None = None
     gas_used_wei: str | None = None
+    gas_estimate: str | None = None
+    sender_address: str | None = None
     error: str | None = None
     retryable: bool = False
     raw: dict[str, Any] = Field(default_factory=dict)

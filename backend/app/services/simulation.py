@@ -1,0 +1,203 @@
+from copy import deepcopy
+from decimal import Decimal, InvalidOperation
+import json
+import re
+from typing import Any
+
+import httpx
+
+from app.config import Settings
+from app.sanitization import sanitize_payload
+from app.schemas import ExecutionReceipt, ExecutionRequest
+
+
+REST_SIMULATION_OPERATION = "execute_transfer_simulation"
+REST_SIMULATION_CONTRACT = {
+    "type": "object",
+    "required": ["chainId", "recipientAddress", "amount", "simulate"],
+    "properties": {
+        "chainId": {"type": "string", "const": "11155111"},
+        "recipientAddress": {"type": "string", "pattern": "^0x[0-9a-fA-F]{40}$"},
+        "amount": {"type": "string"},
+        "simulate": {"type": "boolean", "const": True},
+    },
+}
+
+_ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+
+class KeeperHubSimulationClient:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        timeout_seconds: float = 10.0,
+    ) -> None:
+        self._settings = settings
+        self._transport = transport
+        self._timeout_seconds = timeout_seconds
+
+    @property
+    def is_configured(self) -> bool:
+        secret = self._settings.keeperhub_api_key
+        return secret is not None and bool(secret.get_secret_value().strip())
+
+    @property
+    def contract_schema(self) -> dict[str, Any]:
+        return deepcopy(REST_SIMULATION_CONTRACT)
+
+    async def simulate(self, request: ExecutionRequest) -> ExecutionReceipt:
+        return await self._simulate_transfer(request)
+
+    async def _simulate_transfer(self, request: ExecutionRequest) -> ExecutionReceipt:
+        error = self._request_error(request)
+        if error is not None:
+            return self._failed(error)
+        if not self.is_configured:
+            return self._failed("KeeperHub simulation API key is not configured")
+
+        wei = self._wei_amount(request.amount)
+        if wei is None:
+            return self._failed("amount must convert exactly to an integral wei value")
+        body = {
+            "chainId": "11155111",
+            "recipientAddress": request.recipient,
+            "amount": str(request.amount),
+            "simulate": True,
+        }
+        invocation = {
+            "transport": "keeperhub_rest",
+            "operation": REST_SIMULATION_OPERATION,
+            "arguments": body,
+        }
+        url = f"{str(self._settings.keeperhub_direct_api_url).rstrip('/')}/execute/transfer"
+        headers = {
+            "Authorization": f"Bearer {self._settings.keeperhub_api_key.get_secret_value().strip()}"
+        }
+
+        try:
+            async with httpx.AsyncClient(
+                transport=self._transport,
+                timeout=self._timeout_seconds,
+                headers=headers,
+            ) as client:
+                response = await client.post(url, json=body)
+        except (httpx.TimeoutException, httpx.ConnectError):
+            return self._attach_invocation(
+                self._failed("KeeperHub simulation connectivity failure", retryable=True),
+                invocation,
+            )
+        except httpx.HTTPError:
+            return self._attach_invocation(
+                self._failed("KeeperHub simulation request failed", retryable=True), invocation
+            )
+
+        if response.status_code != 200:
+            return self._attach_invocation(
+                self._failed(
+                    f"KeeperHub simulation returned HTTP {response.status_code}",
+                    raw={"response": self._response_evidence(response)},
+                    retryable=response.status_code == 429,
+                ),
+                invocation,
+            )
+        try:
+            payload = response.json()
+        except (json.JSONDecodeError, ValueError):
+            return self._attach_invocation(
+                self._failed(
+                    "KeeperHub simulation returned malformed JSON",
+                    raw={"response": self._response_evidence(response)},
+                ),
+                invocation,
+            )
+        if not isinstance(payload, dict):
+            return self._attach_invocation(
+                self._failed("KeeperHub simulation returned an invalid payload"), invocation
+            )
+
+        validation_error = self._response_error(payload, recipient=request.recipient, wei=wei)
+        raw = {"response": sanitize_payload(payload)}
+        if validation_error is not None:
+            return self._attach_invocation(self._failed(validation_error, raw=raw), invocation)
+        return self._attach_invocation(
+            ExecutionReceipt(
+                status="simulated",
+                gas_estimate=payload["gasEstimate"],
+                sender_address=payload["from"],
+                raw=raw,
+            ),
+            invocation,
+        )
+
+    @staticmethod
+    def _request_error(request: ExecutionRequest) -> str | None:
+        if request.kind != "transfer":
+            return "Only transfer simulations are supported"
+        if request.token != "ETH":
+            return "Only native ETH simulations are supported"
+        if request.chain_id != 11155111:
+            return "Only Sepolia simulations are supported"
+        if not request.recipient or not request.recipient.strip():
+            return "A transfer recipient is required"
+        if not _ADDRESS.fullmatch(request.recipient):
+            return "recipient must be a valid address"
+        return None
+
+    @staticmethod
+    def _wei_amount(amount: Decimal) -> str | None:
+        try:
+            wei = amount * Decimal(10**18)
+        except (InvalidOperation, ValueError):
+            return None
+        if not wei.is_finite() or wei <= 0 or wei != wei.to_integral_value():
+            return None
+        return str(wei.to_integral_value())
+
+    @staticmethod
+    def _response_error(payload: dict[str, Any], *, recipient: str, wei: str) -> str | None:
+        if type(payload.get("wouldRevert")) is not bool or payload["wouldRevert"] is not False:
+            return "wouldRevert must be boolean false (revert)"
+        if type(payload.get("success")) is not bool or payload["success"] is not True:
+            return "success must be boolean true"
+        if payload.get("status") != "simulated":
+            return "status must be simulated"
+        if payload.get("executionId") is not None or payload.get("execution_id") is not None:
+            return "execution must not be present for a simulation"
+        if payload.get("transactionHash") is not None or payload.get("transaction_hash") is not None:
+            return "transaction must not be present for a simulation"
+        if payload.get("to") != recipient:
+            return "recipient does not match simulation request"
+        if payload.get("value") != wei:
+            return "value does not match simulation request"
+        sender = payload.get("from")
+        if not isinstance(sender, str) or not _ADDRESS.fullmatch(sender):
+            return "sender must be a valid address"
+        gas = payload.get("gasEstimate")
+        if not isinstance(gas, str) or not gas.isdigit() or int(gas) <= 0:
+            return "gas estimate must be a positive integer string"
+        return None
+
+    @staticmethod
+    def _response_evidence(response: httpx.Response) -> dict[str, Any]:
+        try:
+            body: Any = response.json()
+        except (json.JSONDecodeError, ValueError):
+            body = None
+        return {"status_code": response.status_code, "body": sanitize_payload(body)}
+
+    @staticmethod
+    def _failed(
+        error: str, *, raw: dict[str, Any] | None = None, retryable: bool = False
+    ) -> ExecutionReceipt:
+        return ExecutionReceipt(
+            status="failed", error=error, raw=raw or {}, retryable=retryable
+        )
+
+    @staticmethod
+    def _attach_invocation(
+        receipt: ExecutionReceipt, invocation: dict[str, Any]
+    ) -> ExecutionReceipt:
+        raw = {**receipt.raw, "invocation": sanitize_payload(invocation)}
+        return receipt.model_copy(update={"raw": raw})
