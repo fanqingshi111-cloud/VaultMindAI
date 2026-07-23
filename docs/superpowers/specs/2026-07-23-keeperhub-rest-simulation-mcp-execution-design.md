@@ -81,6 +81,7 @@ The MCP adapter remains the sole live-write adapter. Runtime discovery requires:
 - `tools_documentation`;
 - `execute_transfer`;
 - `get_direct_execution_status`;
+- `list_integrations` to discover the organization wallet integration;
 - `get_wallet_integration` for the live sender preflight.
 
 The transfer schema mapper accepts only one unambiguous alias for each semantic:
@@ -102,12 +103,16 @@ Safe is configured as the active Sender. To prevent the dry-run from validating
 a different sender than the live write, Route A permits only the default Turnkey
 EOA path.
 
-Before opening the live gate, VaultMind uses the read-only MCP
-`get_wallet_integration` tool and the REST simulation's `from` address to prove
-that the active live sender is the same EOA. A configured Safe Sender, a sender
-mismatch, or an integration response that cannot establish the sender
-unambiguously blocks live execution. The sender address is public evidence and
-may be audited; wallet credentials may not.
+Before opening the live gate, VaultMind first calls the read-only MCP
+`list_integrations` tool, which takes no arguments. It selects exactly one
+organization wallet integration using explicit wallet-type metadata, then calls
+`get_wallet_integration` with that integration's discovered `integrationId`.
+VaultMind compares the returned active sender with the REST simulation's `from`
+address to prove that the live sender is the same EOA. Zero wallet candidates,
+multiple wallet candidates, a configured Safe Sender, a sender mismatch, or a
+response that cannot establish the sender unambiguously blocks live execution.
+The sender address and integration type are public audit evidence; integration
+configuration and credentials may not be persisted or returned.
 
 ### 3.4 Orchestrator
 
@@ -231,6 +236,8 @@ Unit and integration tests cover:
 - credential and authorization redaction;
 - current hosted MCP snake_case transfer schema discovery;
 - absence of an MCP `simulate` argument;
+- no-argument `list_integrations` discovery followed by
+  `get_wallet_integration(integrationId=...)`;
 - Safe Sender, sender mismatch, and ambiguous wallet-integration blocking;
 - REST failure causing zero MCP live calls;
 - every live gate independently blocking submission;
