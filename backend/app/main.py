@@ -1,0 +1,241 @@
+"""FastAPI boundary for the VaultMind MCP-only treasury workflow."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Literal
+from uuid import uuid4
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+from app.config import Settings
+from app.database import init_database, make_engine
+from app.models import AuditEvent, KeeperHubExecution
+from app.schemas import (
+    AnalyzeRequest,
+    AnalyzeResponse,
+    ExecuteAgentRequest,
+    ExecuteAgentResponse,
+    MarketSnapshot,
+    PortfolioState,
+)
+from app.services.agent import AgentService
+from app.services.audit import AuditService
+from app.services.keeperhub import REQUIRED_TOOLS, KeeperHubAdapter
+from app.services.market import MarketService
+from app.services.mcp_client import McpSessionFactory
+from app.services.orchestrator import TreasuryOrchestrator
+from app.services.portfolio import PortfolioService
+from app.services.risk import RiskEngine
+
+
+class McpReadinessResponse(BaseModel):
+    required_tools: list[str]
+    ready: bool
+    missing_tools: list[str] = []
+    error: str | None = None
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok"] = "ok"
+    mcp: McpReadinessResponse
+
+
+class ExecutionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    decision_id: str
+    transport: str
+    tool_name: str
+    execution_id: str | None
+    transaction_hash: str | None
+    status: str
+    error: str | None
+    retryable: bool
+    created_at: datetime
+
+
+class AuditEventResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    event_type: str
+    message: str
+    decision_id: str | None
+    created_at: datetime
+
+
+class ErrorResponse(BaseModel):
+    detail: str
+    correlation_id: str | None = None
+
+
+@dataclass
+class ApiDependencies:
+    """Optional test seams; production construction always uses the MCP adapter."""
+
+    engine: Engine | None = None
+    portfolio: Any | None = None
+    market: Any | None = None
+    agent: Any | None = None
+    risk: Any | None = None
+    keeperhub: Any | None = None
+
+
+@dataclass
+class _Runtime:
+    session: Session
+    portfolio: Any
+    market: Any
+    audit: AuditService
+    keeperhub: Any
+    orchestrator: TreasuryOrchestrator
+
+
+def _mcp_readiness(keeperhub: Any) -> McpReadinessResponse:
+    capabilities = getattr(keeperhub, "_capabilities", None)
+    ready = bool(getattr(keeperhub, "is_ready", False))
+    missing_tools = list(getattr(capabilities, "missing_tools", ()) or ())
+    error = getattr(capabilities, "error", None)
+    return McpReadinessResponse(
+        required_tools=list(REQUIRED_TOOLS),
+        ready=ready,
+        missing_tools=missing_tools,
+        error=error if isinstance(error, str) else None,
+    )
+
+
+def _configure_cors(app: FastAPI, settings: Settings) -> None:
+    if settings.environment != "development" or settings.frontend_origin is None:
+        return
+    origin = str(settings.frontend_origin).rstrip("/")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[origin],
+        allow_credentials=False,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
+    )
+
+
+def create_app(settings: Settings, dependencies: ApiDependencies | None = None) -> FastAPI:
+    """Create a process-local API with SQLite initialized in its lifespan."""
+
+    dependencies = dependencies or ApiDependencies()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        engine = dependencies.engine or make_engine(settings.database_url)
+        init_database(engine)
+        session = Session(engine)
+        audit = AuditService(session)
+        portfolio = dependencies.portfolio or PortfolioService()
+        market = dependencies.market or MarketService()
+        agent = dependencies.agent or AgentService(
+            openai_client=None, recipient_address=settings.demo_recipient_address
+        )
+        risk = dependencies.risk or RiskEngine(settings)
+        keeperhub = dependencies.keeperhub or KeeperHubAdapter(McpSessionFactory(settings))
+        discover = getattr(keeperhub, "discover", None)
+        if callable(discover):
+            await discover()
+        orchestrator = TreasuryOrchestrator(
+            portfolio=portfolio,
+            market=market,
+            agent=agent,
+            risk=risk,
+            audit=audit,
+            keeperhub=keeperhub,
+            settings=settings,
+        )
+        app.state.runtime = _Runtime(
+            session=session,
+            portfolio=portfolio,
+            market=market,
+            audit=audit,
+            keeperhub=keeperhub,
+            orchestrator=orchestrator,
+        )
+        try:
+            yield
+        finally:
+            session.close()
+            if dependencies.engine is None:
+                engine.dispose()
+
+    app = FastAPI(title="VaultMind API", version="0.1.0", lifespan=lifespan)
+    _configure_cors(app, settings)
+
+    @app.exception_handler(Exception)
+    async def internal_error_handler(request: Request, exc: Exception) -> JSONResponse:
+        correlation_id = str(uuid4())
+        runtime = getattr(request.app.state, "runtime", None)
+        if runtime is not None:
+            try:
+                runtime.audit.record_event(
+                    "HTTP_INTERNAL_ERROR",
+                    "An internal API error occurred.",
+                    payload={"correlation_id": correlation_id},
+                )
+                runtime.audit.commit()
+            except Exception:
+                pass
+        return JSONResponse(
+            status_code=500,
+            content=ErrorResponse(
+                detail="Internal server error", correlation_id=correlation_id
+            ).model_dump(),
+        )
+
+    def runtime(request: Request) -> _Runtime:
+        return request.app.state.runtime
+
+    @app.get("/health", response_model=HealthResponse)
+    async def health(request: Request) -> HealthResponse:
+        return HealthResponse(mcp=_mcp_readiness(runtime(request).keeperhub))
+
+    @app.get("/portfolio", response_model=PortfolioState)
+    async def portfolio(request: Request) -> PortfolioState:
+        return runtime(request).portfolio.get_state("MEDIUM")
+
+    @app.get("/market", response_model=MarketSnapshot)
+    async def market(request: Request) -> MarketSnapshot:
+        return runtime(request).market.get_snapshot()
+
+    @app.post("/agent/analyze", response_model=AnalyzeResponse)
+    async def analyze(body: AnalyzeRequest, request: Request) -> AnalyzeResponse:
+        return await runtime(request).orchestrator.analyze(body)
+
+    @app.post(
+        "/agent/execute",
+        response_model=ExecuteAgentResponse,
+        responses={503: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
+    )
+    async def execute(
+        body: ExecuteAgentRequest, request: Request
+    ) -> ExecuteAgentResponse:
+        current = runtime(request)
+        if not _mcp_readiness(current.keeperhub).ready:
+            raise HTTPException(status_code=503, detail="KeeperHub MCP is not ready")
+        return await current.orchestrator.execute(body)
+
+    @app.get("/executions", response_model=list[ExecutionResponse])
+    async def executions(request: Request) -> list[KeeperHubExecution]:
+        return runtime(request).audit.list_executions()
+
+    @app.get("/audit", response_model=list[AuditEventResponse])
+    async def audit_events(request: Request) -> list[AuditEvent]:
+        return runtime(request).audit.list_events()
+
+    return app
+
+
+app = create_app(Settings())

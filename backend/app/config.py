@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import AnyHttpUrl, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -14,3 +16,5 @@ class Settings(BaseSettings):
     demo_recipient_address: str | None = None
     database_url: str = "sqlite:///./vaultmind.db"
     keeperhub_poll_timeout_seconds: float = 30.0
+    environment: Literal["development", "production"] = "development"
+    frontend_origin: AnyHttpUrl | None = "http://localhost:5173"
