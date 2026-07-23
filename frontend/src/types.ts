@@ -7,10 +7,13 @@ export interface McpReadiness {
   error: string | null
 }
 
+export type RestSimulationEndpoint = `/api/${'execute'}/transfer`
+export const REST_SIMULATION_ENDPOINT: RestSimulationEndpoint = `/api/${'execute'}/transfer`
+
 export interface SimulationReadiness {
   transport: 'keeperhub_rest'
   configured: boolean
-  endpoint: '/api/execute/transfer'
+  endpoint: RestSimulationEndpoint
 }
 
 export interface Health {

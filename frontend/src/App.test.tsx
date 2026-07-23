@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
 import App from './App'
+import { REST_SIMULATION_ENDPOINT } from './types'
 
 const RECIPIENT = '0x1111111111111111111111111111111111111111'
 
@@ -13,7 +14,7 @@ function readyLiveHealth() {
     simulation: {
       transport: 'keeperhub_rest',
       configured: true,
-      endpoint: '/api/execute/transfer',
+      endpoint: REST_SIMULATION_ENDPOINT,
     },
     mcp: { required_tools: [], ready: true, missing_tools: [], error: null },
   }
@@ -27,7 +28,7 @@ function fakeApi(overrides: Record<string, unknown> = {}) {
       simulation: {
         transport: 'keeperhub_rest',
         configured: true,
-        endpoint: '/api/execute/transfer',
+        endpoint: REST_SIMULATION_ENDPOINT,
       },
       mcp: {
         required_tools: [
