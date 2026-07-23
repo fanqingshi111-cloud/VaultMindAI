@@ -7,8 +7,15 @@ export interface McpReadiness {
   error: string | null
 }
 
+export interface SimulationReadiness {
+  transport: 'keeperhub_rest'
+  configured: boolean
+  endpoint: '/api/execute/transfer'
+}
+
 export interface Health {
   status: 'ok'
+  simulation: SimulationReadiness
   mcp: McpReadiness
   live_enabled: boolean
 }
@@ -71,6 +78,8 @@ export interface ExecutionReceipt {
   transaction_hash: string | null
   transaction_link: string | null
   gas_used_wei: string | null
+  gas_estimate: string | null
+  sender_address: string | null
   error: string | null
   retryable: boolean
   raw: {
@@ -98,6 +107,8 @@ export interface ExecutionRecord {
   transaction_hash: string | null
   transaction_link: string | null
   gas_used_wei: string | null
+  gas_estimate: string | null
+  sender_address: string | null
   status: string
   error: string | null
   retryable: boolean

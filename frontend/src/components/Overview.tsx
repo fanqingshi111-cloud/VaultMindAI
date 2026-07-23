@@ -7,7 +7,8 @@ interface Props {
 }
 
 export function Overview({ health, portfolio, market }: Props) {
-  const ready = health?.mcp.ready === true
+  const simulationReady = health?.simulation?.configured === true
+  const mcpReady = health?.mcp.ready === true
   return (
     <section className="panel overview" aria-labelledby="overview-title">
       <div className="panel-heading">
@@ -15,9 +16,14 @@ export function Overview({ health, portfolio, market }: Props) {
           <p className="eyebrow">Treasury state</p>
           <h2 id="overview-title">Overview</h2>
         </div>
-        <span className={`status ${ready ? 'ok' : 'blocked'}`}>
-          {ready ? 'MCP ready' : 'MCP unavailable'}
-        </span>
+        <div aria-label="Execution readiness">
+          <span className={`status ${simulationReady ? 'ok' : 'blocked'}`}>
+            {simulationReady ? 'REST simulation ready' : 'REST simulation unavailable'}
+          </span>{' '}
+          <span className={`status ${mcpReady ? 'ok' : 'blocked'}`}>
+            {mcpReady ? 'MCP live execution ready' : 'MCP live execution unavailable'}
+          </span>
+        </div>
       </div>
       <dl className="metrics">
         <div><dt>Available</dt><dd>{portfolio ? `${portfolio.available_balance} ${portfolio.base_asset}` : '—'}</dd></div>

@@ -56,6 +56,7 @@ export default function App({ api = apiClient }: Props) {
   }, [api])
 
   const liveBlockReason = useMemo(() => {
+    if (!health?.simulation?.configured) return 'KeeperHub REST simulation is not configured.'
     if (!health?.mcp.ready) return 'KeeperHub MCP is not ready.'
     if (!health.live_enabled) return 'Live execution is disabled by backend configuration.'
     if (!analysis?.decision.requires_execution) return 'No executable decision is available.'
@@ -129,7 +130,7 @@ export default function App({ api = apiClient }: Props) {
             <button type="button" className="button primary" onClick={runAnalyze} disabled={pending !== null || !objective.trim()}>
               {pending === 'analyze' ? 'Analyzing…' : 'Analyze'}
             </button>
-            <button type="button" className="button secondary" onClick={() => runExecution('simulate')} disabled={pending !== null}>
+            <button type="button" className="button secondary" onClick={() => runExecution('simulate')} disabled={pending !== null || health?.simulation?.configured !== true}>
               {pending === 'simulate' ? 'Simulating…' : 'Simulate'}
             </button>
             <button type="button" className="button live" onClick={() => setConfirming(true)} disabled={pending !== null || liveBlockReason !== null} aria-describedby="live-gate">
@@ -140,7 +141,7 @@ export default function App({ api = apiClient }: Props) {
         </section>
 
         <AgentDecision analysis={analysis} />
-        <TransactionExplorer result={result} executions={executions} />
+        <TransactionExplorer result={result} executions={executions} decisionId={analysis?.decision.id} />
         <AuditTimeline events={events} />
       </div>
 

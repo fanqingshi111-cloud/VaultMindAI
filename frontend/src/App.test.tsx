@@ -6,11 +6,29 @@ import App from './App'
 
 const RECIPIENT = '0x1111111111111111111111111111111111111111'
 
+function readyLiveHealth() {
+  return {
+    status: 'ok',
+    live_enabled: true,
+    simulation: {
+      transport: 'keeperhub_rest',
+      configured: true,
+      endpoint: '/api/execute/transfer',
+    },
+    mcp: { required_tools: [], ready: true, missing_tools: [], error: null },
+  }
+}
+
 function fakeApi(overrides: Record<string, unknown> = {}) {
   return {
     health: vi.fn().mockResolvedValue({
       status: 'ok',
       live_enabled: false,
+      simulation: {
+        transport: 'keeperhub_rest',
+        configured: true,
+        endpoint: '/api/execute/transfer',
+      },
       mcp: {
         required_tools: [
           'tools_documentation',
@@ -63,6 +81,15 @@ function fakeApi(overrides: Record<string, unknown> = {}) {
 }
 
 describe('VaultMind operator dashboard', () => {
+  it('keeps REST simulation readiness separate from MCP live readiness', async () => {
+    render(<App api={fakeApi() as never} />)
+
+    expect(await screen.findByText('REST simulation ready')).toBeVisible()
+    expect(screen.getByText('MCP live execution ready')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Simulate' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Live Execute' })).toBeDisabled()
+  })
+
   it('keeps analyze, simulate, and live actions distinct', async () => {
     render(<App api={fakeApi() as never} />)
 
@@ -74,11 +101,7 @@ describe('VaultMind operator dashboard', () => {
 
   it('shows the full Sepolia recipient before live confirmation', async () => {
     const api = fakeApi({
-      health: vi.fn().mockResolvedValue({
-        status: 'ok',
-        live_enabled: true,
-        mcp: { required_tools: [], ready: true, missing_tools: [], error: null },
-      }),
+      health: vi.fn().mockResolvedValue(readyLiveHealth()),
     })
     render(<App api={api as never} />)
 
@@ -120,11 +143,7 @@ describe('VaultMind operator dashboard', () => {
   it('keeps live execution disabled when risk blocks the analyzed decision', async () => {
     const allowed = await fakeApi().analyze()
     const api = fakeApi({
-      health: vi.fn().mockResolvedValue({
-        status: 'ok',
-        live_enabled: true,
-        mcp: { required_tools: [], ready: true, missing_tools: [], error: null },
-      }),
+      health: vi.fn().mockResolvedValue(readyLiveHealth()),
       analyze: vi.fn().mockResolvedValue({
         ...allowed,
         risk_preview: {
@@ -144,11 +163,7 @@ describe('VaultMind operator dashboard', () => {
 
   it('sends the explicit live confirmation only from the confirmation dialog', async () => {
     const api = fakeApi({
-      health: vi.fn().mockResolvedValue({
-        status: 'ok',
-        live_enabled: true,
-        mcp: { required_tools: [], ready: true, missing_tools: [], error: null },
-      }),
+      health: vi.fn().mockResolvedValue(readyLiveHealth()),
       execute: vi.fn().mockResolvedValue({
         outcome: 'completed',
         decision: (await fakeApi().analyze()).decision,
@@ -171,11 +186,7 @@ describe('VaultMind operator dashboard', () => {
 
   it('shows decision correlation and keeps modal keyboard focus contained', async () => {
     const api = fakeApi({
-      health: vi.fn().mockResolvedValue({
-        status: 'ok',
-        live_enabled: true,
-        mcp: { required_tools: [], ready: true, missing_tools: [], error: null },
-      }),
+      health: vi.fn().mockResolvedValue(readyLiveHealth()),
       audit: vi.fn().mockResolvedValue([{
         id: 1,
         event_type: 'AGENT_DECISION_CREATED',
@@ -203,13 +214,15 @@ describe('VaultMind operator dashboard', () => {
       executions: vi.fn().mockResolvedValue([{
         id: 1,
         decision_id: 'decision-1',
-        transport: 'mcp',
-        tool_name: 'execute_transfer',
+        transport: 'keeperhub_rest',
+        tool_name: 'execute_transfer_simulation',
         tool_schema_hash: 'a'.repeat(64),
         execution_id: null,
         transaction_hash: null,
         transaction_link: null,
         gas_used_wei: null,
+        gas_estimate: '21000',
+        sender_address: RECIPIENT,
         status: 'simulated',
         error: null,
         retryable: false,
@@ -222,13 +235,85 @@ describe('VaultMind operator dashboard', () => {
     expect(within(explorer.closest('section')!).getByText('Passed')).toBeVisible()
   })
 
+  it('shows separate REST and MCP evidence rows for the current decision', async () => {
+    const api = fakeApi({
+      executions: vi.fn().mockResolvedValue([
+        {
+          id: 3,
+          decision_id: 'decision-1',
+          transport: 'mcp',
+          tool_name: 'get_direct_execution_status',
+          tool_schema_hash: 'c'.repeat(64),
+          execution_id: 'mcp-status-id',
+          transaction_hash: '0xstatus',
+          transaction_link: 'https://sepolia.etherscan.io/tx/0xstatus',
+          gas_used_wei: null,
+          gas_estimate: null,
+          sender_address: null,
+          status: 'completed',
+          error: null,
+          retryable: false,
+          created_at: '2026-07-23T00:03:00Z',
+        },
+        {
+          id: 2,
+          decision_id: 'decision-1',
+          transport: 'mcp',
+          tool_name: 'execute_transfer',
+          tool_schema_hash: 'b'.repeat(64),
+          execution_id: 'mcp-execution-id',
+          transaction_hash: '0xmcp',
+          transaction_link: 'https://sepolia.etherscan.io/tx/0xmcp',
+          gas_used_wei: '21000',
+          gas_estimate: null,
+          sender_address: null,
+          status: 'completed',
+          error: null,
+          retryable: false,
+          created_at: '2026-07-23T00:02:00Z',
+        },
+        {
+          id: 1,
+          decision_id: 'decision-1',
+          transport: 'keeperhub_rest',
+          tool_name: 'execute_transfer_simulation',
+          tool_schema_hash: 'a'.repeat(64),
+          execution_id: null,
+          transaction_hash: null,
+          transaction_link: null,
+          gas_used_wei: null,
+          gas_estimate: '30000',
+          sender_address: RECIPIENT,
+          status: 'simulated',
+          error: null,
+          retryable: false,
+          created_at: '2026-07-23T00:01:00Z',
+        },
+      ]),
+    })
+    render(<App api={api as never} />)
+
+    const restLabel = await screen.findByText('KeeperHub REST Dry-Run')
+    const restRow = restLabel.closest('dl')!
+    const submissionRow = screen.getByText('KeeperHub MCP Live Submission').closest('dl')!
+    const statusRow = screen.getByText('KeeperHub MCP Status').closest('dl')!
+
+    expect(restRow).toHaveTextContent('30000')
+    expect(restRow).toHaveTextContent(RECIPIENT)
+    expect(restRow).not.toHaveTextContent('mcp-execution-id')
+    expect(restRow).not.toHaveTextContent('0xmcp')
+    expect(submissionRow).toHaveTextContent('mcp-execution-id')
+    expect(submissionRow).toHaveTextContent('0xmcp')
+    expect(within(submissionRow).getByRole('link', { name: 'Open explorer record' })).toHaveAttribute(
+      'href',
+      'https://sepolia.etherscan.io/tx/0xmcp',
+    )
+    expect(statusRow).toHaveTextContent('mcp-status-id')
+  })
+
   it('keeps focus inside the dialog while a live submission is pending', async () => {
     const api = fakeApi({
-      health: vi.fn().mockResolvedValue({
-        status: 'ok',
-        live_enabled: true,
-        mcp: { required_tools: [], ready: true, missing_tools: [], error: null },
-      }),
+      health: vi.fn().mockResolvedValue(readyLiveHealth()),
       execute: vi.fn().mockReturnValue(new Promise(() => undefined)),
     })
     render(<App api={api as never} />)
@@ -268,7 +353,6 @@ describe('VaultMind operator dashboard', () => {
     render(<App api={api as never} />)
 
     const explorer = await screen.findByRole('heading', { name: 'Transaction explorer' })
-    const simulationLabel = within(explorer.closest('section')!).getByText('Simulation')
-    expect(simulationLabel.nextElementSibling).toHaveTextContent('—')
+    expect(within(explorer.closest('section')!).queryByText('Passed')).not.toBeInTheDocument()
   })
 })
