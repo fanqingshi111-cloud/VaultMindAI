@@ -108,8 +108,17 @@ async def test_health_exposes_mcp_readiness_without_secrets():
     assert response.status_code == 200
     assert response.json()["mcp"]["required_tools"] == list(REQUIRED_TOOLS)
     assert response.json()["mcp"]["ready"] is True
+    assert response.json()["live_enabled"] is False
     assert "test-api-key" not in response.text
     assert "api_key" not in response.text
+
+
+async def test_health_exposes_explicit_live_execution_gate():
+    async with make_client(live_enabled=True) as client:
+        response = await client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json()["live_enabled"] is True
 
 
 async def test_analyze_returns_decision_and_risk_preview():
@@ -136,6 +145,11 @@ async def test_execute_defaults_to_simulation_and_persists_correlated_records():
     assert response.json()["outcome"] == "simulated_only"
     assert executions.status_code == 200
     assert executions.json()[0]["decision_id"] == "api-decision"
+    assert executions.json()[0]["transport"] == "mcp"
+    assert executions.json()[0]["tool_name"] == "execute_transfer"
+    assert len(executions.json()[0]["tool_schema_hash"]) == 64
+    assert executions.json()[0]["transaction_link"] is None
+    assert executions.json()[0]["gas_used_wei"] is None
     assert audit.status_code == 200
     assert any(event["decision_id"] == "api-decision" for event in audit.json())
 

@@ -1,0 +1,35 @@
+import type { Health, Market, Portfolio } from '../types'
+
+interface Props {
+  health: Health | null
+  portfolio: Portfolio | null
+  market: Market | null
+}
+
+export function Overview({ health, portfolio, market }: Props) {
+  const ready = health?.mcp.ready === true
+  return (
+    <section className="panel overview" aria-labelledby="overview-title">
+      <div className="panel-heading">
+        <div>
+          <p className="eyebrow">Treasury state</p>
+          <h2 id="overview-title">Overview</h2>
+        </div>
+        <span className={`status ${ready ? 'ok' : 'blocked'}`}>
+          {ready ? 'MCP ready' : 'MCP unavailable'}
+        </span>
+      </div>
+      <dl className="metrics">
+        <div><dt>Available</dt><dd>{portfolio ? `${portfolio.available_balance} ${portfolio.base_asset}` : '—'}</dd></div>
+        <div><dt>Reserved</dt><dd>{portfolio ? `${portfolio.reserved_balance} ${portfolio.base_asset}` : '—'}</dd></div>
+        <div><dt>Risk profile</dt><dd>{portfolio?.risk_profile ?? '—'}</dd></div>
+        <div><dt>Live execution</dt><dd>{health?.live_enabled ? 'Enabled' : 'Disabled'}</dd></div>
+      </dl>
+      <div className="opportunities">
+        <span>Market signals</span>
+        <strong>{market?.opportunities.length ?? 0}</strong>
+        <small>{market ? new Date(market.timestamp).toLocaleString() : 'Loading snapshot…'}</small>
+      </div>
+    </section>
+  )
+}

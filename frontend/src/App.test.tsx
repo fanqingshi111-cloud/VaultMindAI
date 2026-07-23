@@ -1,0 +1,146 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+
+import App from './App'
+
+const RECIPIENT = '0x1111111111111111111111111111111111111111'
+
+function fakeApi(overrides: Record<string, unknown> = {}) {
+  return {
+    health: vi.fn().mockResolvedValue({
+      status: 'ok',
+      live_enabled: false,
+      mcp: { required_tools: [], ready: true, missing_tools: [], error: null },
+    }),
+    portfolio: vi.fn().mockResolvedValue({
+      vault_id: 'demo-vault',
+      owner_label: 'Operator',
+      base_asset: 'ETH',
+      total_balance: '1.25',
+      available_balance: '1.00',
+      reserved_balance: '0.25',
+      risk_profile: 'MEDIUM',
+    }),
+    market: vi.fn().mockResolvedValue({
+      timestamp: '2026-07-23T00:00:00Z',
+      opportunities: [],
+    }),
+    analyze: vi.fn().mockResolvedValue({
+      decision: {
+        id: 'decision-1',
+        action: 'TRANSFER',
+        amount: '0.001',
+        token: 'ETH',
+        target: 'Sepolia recipient',
+        target_address: RECIPIENT,
+        chain_id: 11155111,
+        reason: 'Controlled test transfer',
+        confidence: 0.91,
+        requires_execution: true,
+      },
+      risk_preview: {
+        decision_id: 'decision-1',
+        allowed: true,
+        checks: [],
+        blocked_reason: null,
+      },
+    }),
+    execute: vi.fn(),
+    executions: vi.fn().mockResolvedValue([]),
+    audit: vi.fn().mockResolvedValue([]),
+    ...overrides,
+  }
+}
+
+describe('VaultMind operator dashboard', () => {
+  it('keeps analyze, simulate, and live actions distinct', async () => {
+    render(<App api={fakeApi() as never} />)
+
+    expect(await screen.findByRole('button', { name: 'Analyze' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Simulate' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Live Execute' })).toBeDisabled()
+  })
+
+  it('shows the full Sepolia recipient before live confirmation', async () => {
+    const api = fakeApi({
+      health: vi.fn().mockResolvedValue({
+        status: 'ok',
+        live_enabled: true,
+        mcp: { required_tools: [], ready: true, missing_tools: [], error: null },
+      }),
+    })
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Live Execute' }))
+
+    const dialog = screen.getByRole('dialog', { name: /Confirm live Sepolia transfer/ })
+    expect(within(dialog).getByText(RECIPIENT)).toBeVisible()
+    expect(within(dialog).getByText(/Sepolia/)).toBeVisible()
+    expect(api.execute).not.toHaveBeenCalled()
+  })
+
+  it('keeps simulation fail-safe and separate from live execution', async () => {
+    const api = fakeApi()
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Simulate' }))
+
+    expect(api.execute).toHaveBeenCalledWith({
+      mode: 'simulate',
+      confirm_live_execution: false,
+    })
+  })
+
+  it('keeps live execution disabled when risk blocks the analyzed decision', async () => {
+    const allowed = await fakeApi().analyze()
+    const api = fakeApi({
+      health: vi.fn().mockResolvedValue({
+        status: 'ok',
+        live_enabled: true,
+        mcp: { required_tools: [], ready: true, missing_tools: [], error: null },
+      }),
+      analyze: vi.fn().mockResolvedValue({
+        ...allowed,
+        risk_preview: {
+          ...allowed.risk_preview,
+          allowed: false,
+          blocked_reason: 'Recipient is not allowlisted.',
+        },
+      }),
+    })
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Live Execute' })).toBeDisabled())
+    expect(screen.getAllByText('Recipient is not allowlisted.')).toHaveLength(2)
+  })
+
+  it('sends the explicit live confirmation only from the confirmation dialog', async () => {
+    const api = fakeApi({
+      health: vi.fn().mockResolvedValue({
+        status: 'ok',
+        live_enabled: true,
+        mcp: { required_tools: [], ready: true, missing_tools: [], error: null },
+      }),
+      execute: vi.fn().mockResolvedValue({
+        outcome: 'completed',
+        decision: (await fakeApi().analyze()).decision,
+        risk_evaluation: (await fakeApi().analyze()).risk_preview,
+        execution_receipt: null,
+      }),
+    })
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Live Execute' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm live execution' }))
+
+    expect(api.execute).toHaveBeenCalledWith({
+      mode: 'live',
+      confirm_live_execution: true,
+    })
+  })
+})

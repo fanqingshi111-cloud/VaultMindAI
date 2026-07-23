@@ -47,6 +47,7 @@ class McpReadinessResponse(BaseModel):
 class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
     mcp: McpReadinessResponse
+    live_enabled: bool
 
 
 class ExecutionResponse(BaseModel):
@@ -56,8 +57,11 @@ class ExecutionResponse(BaseModel):
     decision_id: str
     transport: str
     tool_name: str
+    tool_schema_hash: str
     execution_id: str | None
     transaction_hash: str | None
+    transaction_link: str | None
+    gas_used_wei: str | None
     status: str
     error: str | None
     retryable: bool
@@ -227,7 +231,10 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
 
     @app.get("/health", response_model=HealthResponse)
     async def health(request: Request) -> HealthResponse:
-        return HealthResponse(mcp=_mcp_readiness(runtime(request).keeperhub))
+        return HealthResponse(
+            mcp=_mcp_readiness(runtime(request).keeperhub),
+            live_enabled=settings.keeperhub_live_enabled,
+        )
 
     @app.get("/portfolio", response_model=PortfolioState)
     async def portfolio(request: Request) -> PortfolioState:
