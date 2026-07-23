@@ -1,10 +1,24 @@
 $ErrorActionPreference = "Stop"
 
-$trackedFiles = @(& git ls-files)
-if ($LASTEXITCODE -ne 0) {
+$gitStartInfo = [System.Diagnostics.ProcessStartInfo]::new()
+$gitStartInfo.FileName = "git"
+$gitStartInfo.Arguments = "-c core.quotePath=false ls-files -z"
+$gitStartInfo.WorkingDirectory = (Get-Location).Path
+$gitStartInfo.UseShellExecute = $false
+$gitStartInfo.RedirectStandardOutput = $true
+$gitStartInfo.RedirectStandardError = $true
+$gitStartInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+$gitStartInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+
+$gitProcess = [System.Diagnostics.Process]::Start($gitStartInfo)
+$trackedOutput = $gitProcess.StandardOutput.ReadToEnd()
+$gitError = $gitProcess.StandardError.ReadToEnd()
+$gitProcess.WaitForExit()
+if ($gitProcess.ExitCode -ne 0) {
     Write-Output "FAIL git-ls-files"
     exit 1
 }
+$trackedFiles = @($trackedOutput.Split([char]0) | Where-Object { $_.Length -gt 0 })
 
 $findings = [System.Collections.Generic.List[string]]::new()
 

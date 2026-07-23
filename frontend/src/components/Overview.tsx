@@ -30,6 +30,12 @@ export function Overview({ health, portfolio, market }: Props) {
         <strong>{market?.opportunities.length ?? 0}</strong>
         <small>{market ? new Date(market.timestamp).toLocaleString() : 'Loading snapshot…'}</small>
       </div>
+      <div className="required-tools">
+        <span>Required MCP tools</span>
+        <ul>
+          {(health?.mcp.required_tools ?? []).map((tool) => <li key={tool}>{tool}</li>)}
+        </ul>
+      </div>
     </section>
   )
 }

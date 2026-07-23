@@ -11,7 +11,16 @@ function fakeApi(overrides: Record<string, unknown> = {}) {
     health: vi.fn().mockResolvedValue({
       status: 'ok',
       live_enabled: false,
-      mcp: { required_tools: [], ready: true, missing_tools: [], error: null },
+      mcp: {
+        required_tools: [
+          'tools_documentation',
+          'execute_transfer',
+          'get_direct_execution_status',
+        ],
+        ready: true,
+        missing_tools: [],
+        error: null,
+      },
     }),
     portfolio: vi.fn().mockResolvedValue({
       vault_id: 'demo-vault',
@@ -60,6 +69,7 @@ describe('VaultMind operator dashboard', () => {
     expect(await screen.findByRole('button', { name: 'Analyze' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Simulate' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Live Execute' })).toBeDisabled()
+    expect(screen.getByText('execute_transfer')).toBeVisible()
   })
 
   it('shows the full Sepolia recipient before live confirmation', async () => {
