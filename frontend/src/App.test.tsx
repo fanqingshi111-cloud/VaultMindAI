@@ -311,6 +311,51 @@ describe('VaultMind operator dashboard', () => {
     expect(statusRow).toHaveTextContent('mcp-status-id')
   })
 
+  it('clears execution evidence after a successful re-analysis chooses a new decision', async () => {
+    const decisionA = await fakeApi().analyze()
+    const decisionB = {
+      ...decisionA,
+      decision: { ...decisionA.decision, id: 'decision-2' },
+      risk_preview: { ...decisionA.risk_preview, decision_id: 'decision-2' },
+    }
+    const api = fakeApi({
+      analyze: vi.fn().mockResolvedValueOnce(decisionA).mockResolvedValueOnce(decisionB),
+      execute: vi.fn().mockResolvedValue({
+        outcome: 'simulated_only',
+        decision: decisionA.decision,
+        risk_evaluation: decisionA.risk_preview,
+        execution_receipt: null,
+      }),
+      executions: vi.fn().mockResolvedValue([{
+        id: 1,
+        decision_id: 'decision-1',
+        transport: 'keeperhub_rest',
+        tool_name: 'execute_transfer_simulation',
+        tool_schema_hash: 'a'.repeat(64),
+        execution_id: null,
+        transaction_hash: null,
+        transaction_link: null,
+        gas_used_wei: null,
+        gas_estimate: '21000',
+        sender_address: RECIPIENT,
+        status: 'simulated',
+        error: null,
+        retryable: false,
+        created_at: '2026-07-23T00:00:00Z',
+      }]),
+    })
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Simulate' }))
+    expect(await screen.findByText('KeeperHub REST Dry-Run')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Analyze' }))
+
+    await waitFor(() => expect(api.analyze).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText('KeeperHub REST Dry-Run')).not.toBeInTheDocument()
+  })
+
   it('keeps focus inside the dialog while a live submission is pending', async () => {
     const api = fakeApi({
       health: vi.fn().mockResolvedValue(readyLiveHealth()),

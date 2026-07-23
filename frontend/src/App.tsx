@@ -69,10 +69,12 @@ export default function App({ api = apiClient }: Props) {
     setPending('analyze')
     setError(null)
     try {
-      setAnalysis(await api.analyze({
+      const nextAnalysis = await api.analyze({
         risk_profile: portfolio?.risk_profile ?? 'MEDIUM',
         objective,
-      }))
+      })
+      setResult(null)
+      setAnalysis(nextAnalysis)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Analysis failed')
     } finally {

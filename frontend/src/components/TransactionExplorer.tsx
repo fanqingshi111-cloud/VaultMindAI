@@ -14,7 +14,7 @@ const operationLabel: Record<string, string> = {
 }
 
 export function TransactionExplorer({ result, executions, decisionId }: Props) {
-  const relevantDecisionId = result?.decision.id ?? decisionId ?? executions[0]?.decision_id
+  const relevantDecisionId = decisionId ?? result?.decision.id ?? executions[0]?.decision_id
   const persisted = executions
     .filter(
       (execution) =>
