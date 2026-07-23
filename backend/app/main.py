@@ -32,7 +32,7 @@ from app.services.audit import AuditService
 from app.services.keeperhub import REQUIRED_TOOLS, KeeperHubAdapter
 from app.services.market import MarketService
 from app.services.mcp_client import McpSessionFactory
-from app.services.orchestrator import TreasuryOrchestrator
+from app.services.orchestrator import ConfirmedDecisionUnavailable, TreasuryOrchestrator
 from app.services.portfolio import PortfolioService
 from app.services.risk import RiskEngine
 
@@ -259,7 +259,10 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
         current = runtime(request)
         if not _mcp_readiness(current.keeperhub).ready:
             raise HTTPException(status_code=503, detail="KeeperHub MCP is not ready")
-        return await current.orchestrator.execute(body)
+        try:
+            return await current.orchestrator.execute(body)
+        except ConfirmedDecisionUnavailable as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.get("/executions", response_model=list[ExecutionResponse])
     async def executions(request: Request) -> list[KeeperHubExecution]:

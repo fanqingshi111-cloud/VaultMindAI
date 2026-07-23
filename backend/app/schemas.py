@@ -94,6 +94,7 @@ class AnalyzeRequest(ContractModel):
 class ExecuteAgentRequest(ContractModel):
     mode: Literal["simulate", "live"] = "simulate"
     confirm_live_execution: bool = False
+    confirmed_decision_id: str | None = None
 
 
 class AnalyzeResponse(ContractModel):

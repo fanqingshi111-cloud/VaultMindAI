@@ -118,7 +118,11 @@ export interface VaultMindApi {
   portfolio(): Promise<Portfolio>
   market(): Promise<Market>
   analyze(body: { risk_profile: RiskProfile; objective: string }): Promise<AnalyzeResult>
-  execute(body: { mode: 'simulate' | 'live'; confirm_live_execution: boolean }): Promise<ExecuteResult>
+  execute(body: {
+    mode: 'simulate' | 'live'
+    confirm_live_execution: boolean
+    confirmed_decision_id?: string
+  }): Promise<ExecuteResult>
   executions(): Promise<ExecutionRecord[]>
   audit(): Promise<AuditEvent[]>
 }

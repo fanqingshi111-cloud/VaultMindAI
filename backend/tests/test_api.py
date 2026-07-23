@@ -210,6 +210,55 @@ async def test_execute_returns_safe_503_when_mcp_is_not_ready():
     assert "test-api-key" not in response.text
 
 
+async def test_live_rejects_an_unknown_confirmed_decision():
+    async with make_client(live_enabled=True) as client:
+        response = await client.post(
+            "/agent/execute",
+            json={
+                "mode": "live",
+                "confirm_live_execution": True,
+                "confirmed_decision_id": "unknown",
+            },
+        )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Confirmed decision is unavailable"
+
+
+async def test_live_executes_the_exact_decision_returned_by_analyze():
+    keeperhub = FakeKeeperHub()
+    async with make_client(keeperhub=keeperhub, live_enabled=True) as client:
+        analyzed = await client.post(
+            "/agent/analyze",
+            json={"risk_profile": "MEDIUM", "objective": "Confirm this exact transfer"},
+        )
+        decision_id = analyzed.json()["decision"]["id"]
+        executed = await client.post(
+            "/agent/execute",
+            json={
+                "mode": "live",
+                "confirm_live_execution": True,
+                "confirmed_decision_id": decision_id,
+            },
+        )
+
+    assert executed.status_code == 200
+    assert executed.json()["decision"]["id"] == decision_id
+    assert executed.json()["outcome"] == "completed"
+    assert keeperhub.calls == ["simulate", "execute"]
+
+
+async def test_live_rejects_a_missing_confirmed_decision_id():
+    async with make_client(live_enabled=True) as client:
+        response = await client.post(
+            "/agent/execute",
+            json={"mode": "live", "confirm_live_execution": True},
+        )
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Confirmed decision is unavailable"
+
+
 async def test_request_validation_is_422():
     async with make_client() as client:
         response = await client.post("/agent/analyze", json={"risk_profile": "INVALID"})

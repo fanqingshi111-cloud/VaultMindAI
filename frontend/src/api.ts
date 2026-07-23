@@ -30,7 +30,11 @@ export function createApiClient(): VaultMindApi {
     market: () => request<Market>('/market'),
     analyze: (body: { risk_profile: RiskProfile; objective: string }) =>
       request<AnalyzeResult>('/agent/analyze', { method: 'POST', body: JSON.stringify(body) }),
-    execute: (body: { mode: 'simulate' | 'live'; confirm_live_execution: boolean }) =>
+    execute: (body: {
+      mode: 'simulate' | 'live'
+      confirm_live_execution: boolean
+      confirmed_decision_id?: string
+    }) =>
       request<ExecuteResult>('/agent/execute', { method: 'POST', body: JSON.stringify(body) }),
     executions: () => request<ExecutionRecord[]>('/executions'),
     audit: () => request<AuditEvent[]>('/audit'),

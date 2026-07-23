@@ -89,6 +89,12 @@ class FakeAudit:
     def record_decision(self, decision: AgentDecision) -> None:
         self.decisions.append(decision)
 
+    def get_decision(self, decision_id: str) -> AgentDecision | None:
+        return next(
+            (decision for decision in reversed(self.decisions) if decision.id == decision_id),
+            None,
+        )
+
     def record_risk(self, risk: RiskEvaluation) -> None:
         self.risks.append(risk)
 
@@ -265,6 +271,13 @@ def orchestrator_harness(
     )
 
 
+def approve_decision(harness, approved: AgentDecision | None = None) -> str:
+    approved = approved or safe_decision()
+    harness.audit.record_decision(approved)
+    harness.audit.commit()
+    return approved.id
+
+
 @pytest.mark.asyncio
 async def test_analyze_persists_one_decision_and_its_risk_preview():
     harness = orchestrator_harness()
@@ -380,8 +393,13 @@ async def test_audit_uses_exact_adapter_invocation_arguments_for_transfer_and_st
     with Session(engine) as session:
         audit = AuditService(session)
         harness = orchestrator_harness(server_live=True, audit=audit, keeperhub=adapter)
+        confirmed_decision_id = approve_decision(harness)
         await harness.orchestrator.execute(
-            ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+            ExecuteAgentRequest(
+                mode="live",
+                confirm_live_execution=True,
+                confirmed_decision_id=confirmed_decision_id,
+            )
         )
         persisted_arguments = [
             json.loads(row.sanitized_arguments_json)
@@ -421,9 +439,14 @@ async def test_unavailable_status_schema_preserves_pending_submission_without_st
         execution=pending_receipt("direct-1"),
     )
     harness.keeperhub.unavailable_schemas.add("get_direct_execution_status")
+    confirmed_decision_id = approve_decision(harness)
 
     result = await harness.orchestrator.execute(
-        ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+        ExecuteAgentRequest(
+            mode="live",
+            confirm_live_execution=True,
+            confirmed_decision_id=confirmed_decision_id,
+        )
     )
 
     assert result.outcome == "pending"
@@ -444,14 +467,18 @@ async def test_audit_events_record_snapshot_then_simulation_then_submission():
         server_live=True,
         execution=completed_receipt("direct-1", "0xabc"),
     )
+    confirmed_decision_id = approve_decision(harness)
 
     await harness.orchestrator.execute(
-        ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+        ExecuteAgentRequest(
+            mode="live",
+            confirm_live_execution=True,
+            confirmed_decision_id=confirmed_decision_id,
+        )
     )
 
     assert [event.event_type for event in harness.audit.events] == [
-        "MARKET_SNAPSHOT_RECORDED",
-        "AGENT_DECISION_CREATED",
+        "CONFIRMED_DECISION_LOADED",
         "RISK_CHECK_PASSED",
         "KEEPERHUB_SIMULATION_STARTED",
         "KEEPERHUB_SIMULATION_PASSED",
@@ -484,9 +511,14 @@ async def test_live_execution_polls_to_completed():
         execution=pending_receipt("direct-1"),
         statuses=[running_receipt("direct-1"), completed_receipt("direct-1", "0xabc")],
     )
+    confirmed_decision_id = approve_decision(harness)
 
     result = await harness.orchestrator.execute(
-        ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+        ExecuteAgentRequest(
+            mode="live",
+            confirm_live_execution=True,
+            confirmed_decision_id=confirmed_decision_id,
+        )
     )
 
     assert result.outcome == "completed"
@@ -507,6 +539,35 @@ async def test_live_execution_polls_to_completed():
 
 
 @pytest.mark.asyncio
+async def test_live_executes_the_exact_previously_analyzed_decision():
+    approved = safe_decision()
+    changed = approved.model_copy(
+        update={"id": "decision-changed", "target_address": "0xdifferent", "amount": Decimal("0.2")}
+    )
+    audit = FakeAudit()
+    audit.decisions.append(approved)
+    harness = orchestrator_harness(
+        decision=changed,
+        server_live=True,
+        audit=audit,
+        execution=completed_receipt("direct-1", "0xabc"),
+    )
+
+    result = await harness.orchestrator.execute(
+        ExecuteAgentRequest(
+            mode="live",
+            confirm_live_execution=True,
+            confirmed_decision_id=approved.id,
+        )
+    )
+
+    submitted = next(call.payload for call in harness.keeperhub.calls if call.name == "execute")
+    assert result.decision == approved
+    assert submitted.recipient == approved.target_address
+    assert submitted.amount == approved.amount
+
+
+@pytest.mark.asyncio
 async def test_audit_execution_rows_hash_the_discovered_tool_schemas():
     engine = make_engine("sqlite://")
     init_database(engine)
@@ -522,9 +583,14 @@ async def test_audit_execution_rows_hash_the_discovered_tool_schemas():
             audit=audit,
             keeperhub=keeperhub,
         )
+        confirmed_decision_id = approve_decision(harness)
 
         await harness.orchestrator.execute(
-            ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+            ExecuteAgentRequest(
+                mode="live",
+                confirm_live_execution=True,
+                confirmed_decision_id=confirmed_decision_id,
+            )
         )
         rows = list(reversed(audit.list_executions()))
 
@@ -554,9 +620,14 @@ async def test_poll_timeout_preserves_last_pending_state_and_is_retryable():
         timeout_seconds=1.0,
         clock=lambda: next(moments),
     )
+    confirmed_decision_id = approve_decision(harness)
 
     result = await harness.orchestrator.execute(
-        ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+        ExecuteAgentRequest(
+            mode="live",
+            confirm_live_execution=True,
+            confirmed_decision_id=confirmed_decision_id,
+        )
     )
 
     assert result.outcome == "running"
@@ -583,9 +654,14 @@ async def test_poll_timeout_after_sleep_makes_no_late_status_call():
         clock=lambda: now[0],
         sleep=advance_past_deadline,
     )
+    confirmed_decision_id = approve_decision(harness)
 
     result = await harness.orchestrator.execute(
-        ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+        ExecuteAgentRequest(
+            mode="live",
+            confirm_live_execution=True,
+            confirmed_decision_id=confirmed_decision_id,
+        )
     )
 
     assert result.outcome == "pending"
@@ -604,9 +680,14 @@ async def test_polling_reuses_original_execution_id_when_status_omits_it():
             ExecutionReceipt(status="completed", transaction_hash="0xabc"),
         ],
     )
+    confirmed_decision_id = approve_decision(harness)
 
     result = await harness.orchestrator.execute(
-        ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+        ExecuteAgentRequest(
+            mode="live",
+            confirm_live_execution=True,
+            confirmed_decision_id=confirmed_decision_id,
+        )
     )
 
     assert [
@@ -633,12 +714,25 @@ async def test_concurrent_live_runs_submit_a_decision_only_once():
     harness = orchestrator_harness(server_live=True)
     keeperhub = BlockingKeeperHub()
     harness.orchestrator._keeperhub = keeperhub
+    confirmed_decision_id = approve_decision(harness)
     first = asyncio.create_task(
-        harness.orchestrator.execute(ExecuteAgentRequest(mode="live", confirm_live_execution=True))
+        harness.orchestrator.execute(
+            ExecuteAgentRequest(
+                mode="live",
+                confirm_live_execution=True,
+                confirmed_decision_id=confirmed_decision_id,
+            )
+        )
     )
     await keeperhub.started.wait()
     second = asyncio.create_task(
-        harness.orchestrator.execute(ExecuteAgentRequest(mode="live", confirm_live_execution=True))
+        harness.orchestrator.execute(
+            ExecuteAgentRequest(
+                mode="live",
+                confirm_live_execution=True,
+                confirmed_decision_id=confirmed_decision_id,
+            )
+        )
     )
     keeperhub.release.set()
 

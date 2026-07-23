@@ -25,6 +25,10 @@ Clock = Callable[[], float]
 Sleep = Callable[[float], Awaitable[None]]
 
 
+class ConfirmedDecisionUnavailable(RuntimeError):
+    """Raised when a live request does not reference an audited decision."""
+
+
 class TreasuryOrchestrator:
     """Coordinates a decision, risk evaluation, and the MCP-only Route A flow."""
 
@@ -79,13 +83,35 @@ class TreasuryOrchestrator:
         return AnalyzeResponse(decision=decision, risk_preview=risk_preview)
 
     async def execute(self, request: ExecuteAgentRequest) -> ExecuteAgentResponse:
-        analysis = await self.analyze(
-            AnalyzeRequest(
-                risk_profile="MEDIUM",
-                objective="Safely evaluate the approved Sepolia demo treasury route.",
+        if self._live_submission_requested(request):
+            if request.confirmed_decision_id is None:
+                raise ConfirmedDecisionUnavailable("Confirmed decision is unavailable")
+            decision = self._audit.get_decision(request.confirmed_decision_id)
+            if decision is None:
+                raise ConfirmedDecisionUnavailable("Confirmed decision is unavailable")
+            portfolio = self._portfolio.get_state("MEDIUM")
+            risk_evaluation = self._enforce_action_allowlist(
+                decision, self._risk.evaluate(decision, portfolio)
             )
-        )
-        decision, risk_evaluation = analysis.decision, analysis.risk_preview
+            self._record_event(
+                "CONFIRMED_DECISION_LOADED",
+                "The previously audited decision was loaded for live execution.",
+                decision_id=decision.id,
+            )
+            self._record_risk(risk_evaluation)
+            self._record_event(
+                "RISK_CHECK_PASSED" if risk_evaluation.allowed else "RISK_CHECK_BLOCKED",
+                "Risk evaluation passed." if risk_evaluation.allowed else "Risk evaluation blocked execution.",
+                decision_id=decision.id,
+            )
+        else:
+            analysis = await self.analyze(
+                AnalyzeRequest(
+                    risk_profile="MEDIUM",
+                    objective="Safely evaluate the approved Sepolia demo treasury route.",
+                )
+            )
+            decision, risk_evaluation = analysis.decision, analysis.risk_preview
 
         if decision.action == "HOLD" or not decision.requires_execution:
             self._record_event("DECISION_HELD", "Decision requires no execution.", decision_id=decision.id)
@@ -156,6 +182,12 @@ class TreasuryOrchestrator:
         )
 
     def _live_gates_are_open(self, request: ExecuteAgentRequest) -> bool:
+        return (
+            self._live_submission_requested(request)
+            and request.confirmed_decision_id is not None
+        )
+
+    def _live_submission_requested(self, request: ExecuteAgentRequest) -> bool:
         return (
             request.mode == "live"
             and request.confirm_live_execution

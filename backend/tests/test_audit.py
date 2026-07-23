@@ -110,7 +110,8 @@ def test_audit_events_are_listed_newest_first(session):
 
 def test_typed_decision_and_risk_are_serialized_for_audit(session):
     service = AuditService(session)
-    service.record_decision(decision(), created_at=dt(1))
+    approved = decision()
+    service.record_decision(approved, created_at=dt(1))
     service.record_risk(
         RiskEvaluation(
             decision_id="decision-1",
@@ -123,6 +124,8 @@ def test_typed_decision_and_risk_are_serialized_for_audit(session):
 
     events = service.list_events()
     assert events == []
+    assert service.get_decision(approved.id) == approved
+    assert service.get_decision("missing") is None
     assert session.execute(select(SchemaVersion)).scalar_one().version == 2
 
 

@@ -141,6 +141,7 @@ describe('VaultMind operator dashboard', () => {
     expect(api.execute).toHaveBeenCalledWith({
       mode: 'live',
       confirm_live_execution: true,
+      confirmed_decision_id: 'decision-1',
     })
   })
 })

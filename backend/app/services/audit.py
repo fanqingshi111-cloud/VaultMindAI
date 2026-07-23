@@ -40,6 +40,12 @@ class AuditService:
         self._session.add(row)
         return row
 
+    def get_decision(self, decision_id: str) -> AgentDecision | None:
+        row = self._session.get(AgentDecisionRecord, decision_id)
+        if row is None:
+            return None
+        return AgentDecision.model_validate_json(row.payload_json)
+
     def record_risk(
         self, evaluation: RiskEvaluation, *, created_at: datetime | None = None
     ) -> RiskEvaluationRecord:
