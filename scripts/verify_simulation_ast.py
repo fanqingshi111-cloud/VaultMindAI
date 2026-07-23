@@ -47,6 +47,7 @@ DYNAMIC_PRIMITIVES = {
     "eval",
     "exec",
 }
+DYNAMIC_NAME_LOADS = DYNAMIC_PRIMITIVES | {"__builtins__"}
 
 
 def _alias_signature(aliases: Iterable[ast.alias]) -> tuple[tuple[str, str | None], ...]:
@@ -152,6 +153,12 @@ def check_source(source: str) -> list[str]:
     )
 
     for node in nodes:
+        if (
+            isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Load)
+            and node.id in DYNAMIC_NAME_LOADS
+        ):
+            errors.append(f"dynamic primitive reference: {node.id}")
         if isinstance(node, ast.Attribute):
             if _is_name(node.value, "httpx") and node.attr not in ALLOWED_HTTPX_MEMBERS:
                 errors.append(f"unapproved httpx member: {node.attr}")
@@ -162,8 +169,8 @@ def check_source(source: str) -> list[str]:
                     continue
                 errors.append(f"forbidden network attribute reference: {node.attr}")
         if isinstance(node, ast.Call):
-            if _is_name(node.func, "operator"):
-                continue
+            if not isinstance(node.func, (ast.Name, ast.Attribute)):
+                errors.append("indirect call target")
             if _is_name(node.func, "attrgetter"):
                 errors.append("dynamic primitive: attrgetter")
             if _is_name(node.func, "getattr") or _is_name(node.func, "setattr"):

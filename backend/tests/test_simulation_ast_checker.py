@@ -56,6 +56,18 @@ def test_current_simulation_source_is_accepted():
             "\nasync def unsafe():\n    return operator.attrgetter('post')\n",
             "dynamic primitive",
         ),
+        (
+            "\nasync def unsafe(client):\n    await __builtins__['getattr'](client, 'post')(url, json=unsafe_body)\n",
+            "dynamic primitive",
+        ),
+        (
+            "\nasync def unsafe():\n    await callbacks['post'](url, json=unsafe_body)\n",
+            "indirect call target",
+        ),
+        (
+            "\nasync def unsafe():\n    await factory()(url, json=unsafe_body)\n",
+            "indirect call target",
+        ),
         ("\nimport os\n", "invalid import"),
     ],
 )
