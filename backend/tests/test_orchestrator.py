@@ -125,6 +125,8 @@ class FakeKeeperHub:
         self.execution = execution or ExecutionReceipt(status="pending", execution_id="direct-1")
         self.statuses = list(statuses or [])
         self.calls: list[Call] = []
+        self.execution_transport = "mcp"
+        self.execution_operation = "execute_transfer"
         self.schemas = {
             "execute_transfer": {
                 "type": "object",
@@ -171,8 +173,8 @@ class FakeKeeperHub:
         self.calls.append(Call("execute", request))
         return self._with_invocation(
             self.execution,
-            "mcp",
-            "execute_transfer",
+            self.execution_transport,
+            self.execution_operation,
             {
                 "chain_id": str(request.chain_id),
                 "to_address": request.recipient,
@@ -520,6 +522,37 @@ async def test_live_mcp_and_status_audit_evidence_uses_standardized_invocations(
     assert status.transport == "mcp"
     assert status.tool_name == "get_direct_execution_status"
     assert status.arguments == {"execution_id": "direct_1"}
+
+
+@pytest.mark.parametrize(
+    ("transport", "operation"),
+    [
+        ("mcp", "get_direct_execution_status"),
+        ("keeperhub_rest", "execute_transfer"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_live_submission_does_not_persist_mismatched_invocation_evidence(
+    transport, operation
+):
+    harness = orchestrator_harness(
+        server_live=True,
+        execution=completed_receipt("direct-1", "0xabc"),
+    )
+    harness.keeperhub.execution_transport = transport
+    harness.keeperhub.execution_operation = operation
+    confirmed_decision_id = approve_decision(harness)
+
+    result = await harness.orchestrator.execute(
+        ExecuteAgentRequest(
+            mode="live",
+            confirm_live_execution=True,
+            confirmed_decision_id=confirmed_decision_id,
+        )
+    )
+
+    assert result.outcome == "completed"
+    assert harness.audit.executions == []
 
 
 @pytest.mark.asyncio

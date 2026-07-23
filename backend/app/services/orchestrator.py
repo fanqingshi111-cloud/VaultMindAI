@@ -145,6 +145,8 @@ class TreasuryOrchestrator:
         self._record_execution(
             simulation,
             decision,
+            expected_transport="mcp",
+            expected_operation="execute_transfer",
             tool_schema=transfer_schema,
         )
         if simulation.status == "failed":
@@ -241,6 +243,8 @@ class TreasuryOrchestrator:
             self._record_execution(
                 receipt,
                 decision,
+                expected_transport="mcp",
+                expected_operation="execute_transfer",
                 tool_schema=transfer_schema,
             )
             self._record_event(
@@ -296,6 +300,8 @@ class TreasuryOrchestrator:
             self._record_execution(
                 last_receipt,
                 decision,
+                expected_transport="mcp",
+                expected_operation="get_direct_execution_status",
                 tool_schema=status_schema,
             )
             if last_receipt.status in {"completed", "failed"}:
@@ -368,15 +374,16 @@ class TreasuryOrchestrator:
         receipt: ExecutionReceipt,
         decision: AgentDecision,
         *,
+        expected_transport: str,
+        expected_operation: str,
         tool_schema: dict[str, Any],
     ) -> None:
         invocation = receipt.raw.get("invocation")
         if (
             not isinstance(invocation, dict)
             or set(invocation) != {"transport", "operation", "arguments"}
-            or invocation.get("transport") not in {"keeperhub_rest", "mcp"}
-            or not isinstance(invocation.get("operation"), str)
-            or not invocation["operation"]
+            or invocation.get("transport") != expected_transport
+            or invocation.get("operation") != expected_operation
             or not isinstance(invocation.get("arguments"), dict)
         ):
             return
