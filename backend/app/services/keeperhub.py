@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any
@@ -66,6 +67,7 @@ class KeeperHubAdapter:
     def __init__(self, session_factory: SessionFactory) -> None:
         self._session_factory = session_factory
         self._capabilities: KeeperHubCapabilities | None = None
+        self._tool_schemas: dict[str, dict[str, Any]] = {}
         self.documentation: Any = None
 
     @property
@@ -74,6 +76,7 @@ class KeeperHubAdapter:
 
     async def discover(self) -> KeeperHubCapabilities:
         self.documentation = None
+        self._tool_schemas = {}
         try:
             async with self._session_factory.session() as session:
                 listed = await session.list_tools()
@@ -109,9 +112,8 @@ class KeeperHubAdapter:
                 ):
                     raise ValueError("simulate requires strict boolean simulation")
 
-                status_properties = _properties(
-                    _schema(tools["get_direct_execution_status"])
-                )
+                status_schema = _schema(tools["get_direct_execution_status"])
+                status_properties = _properties(status_schema)
                 execution_id = _resolve_alias(
                     status_properties,
                     ("executionId", "execution_id"),
@@ -127,6 +129,10 @@ class KeeperHubAdapter:
                 )
                 schema_hash = _canonical_schema_hash(transfer_schema)
                 self.documentation = await session.call_tool("tools_documentation", {})
+                self._tool_schemas = {
+                    "execute_transfer": deepcopy(transfer_schema),
+                    "get_direct_execution_status": deepcopy(status_schema),
+                }
                 return self._remember(
                     KeeperHubCapabilities(
                         ready=True,
@@ -153,6 +159,13 @@ class KeeperHubAdapter:
     def _remember(self, capabilities: KeeperHubCapabilities) -> KeeperHubCapabilities:
         self._capabilities = capabilities
         return capabilities
+
+    def get_tool_schema(self, tool_name: str) -> dict[str, Any]:
+        """Return a copy of a successfully discovered tool schema for audit evidence."""
+        schema = self._tool_schemas.get(tool_name)
+        if schema is None:
+            raise ValueError(f"KeeperHub tool schema is not available: {tool_name}")
+        return deepcopy(schema)
 
     async def simulate(self, request: ExecutionRequest) -> ExecutionReceipt:
         return await self._transfer(request, simulate=True)

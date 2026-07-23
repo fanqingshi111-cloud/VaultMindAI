@@ -16,6 +16,7 @@ from app.schemas import (
     ExecuteAgentResponse,
     ExecutionReceipt,
     ExecutionRequest,
+    RiskCheck,
     RiskEvaluation,
 )
 
@@ -55,8 +56,15 @@ class TreasuryOrchestrator:
     async def analyze(self, request: AnalyzeRequest) -> AnalyzeResponse:
         portfolio = self._portfolio.get_state(request.risk_profile)
         market = self._market.get_snapshot()
+        self._record_event(
+            "MARKET_SNAPSHOT_RECORDED",
+            "Market snapshot was recorded for this analysis.",
+            decision_id=None,
+        )
         decision = await self._agent.decide(portfolio, market, request.objective)
-        risk_preview = self._risk.evaluate(decision, portfolio)
+        risk_preview = self._enforce_action_allowlist(
+            decision, self._risk.evaluate(decision, portfolio)
+        )
 
         self._record_decision(decision)
         self._record_event(
@@ -86,11 +94,18 @@ class TreasuryOrchestrator:
             return self._response("blocked", decision, risk_evaluation)
 
         execution_request = self._execution_request(decision)
+        transfer_schema = self._keeperhub.get_tool_schema("execute_transfer")
+        self._record_event(
+            "KEEPERHUB_SIMULATION_STARTED",
+            "KeeperHub simulation is starting.",
+            decision_id=decision.id,
+        )
         simulation = await self._keeperhub.simulate(execution_request)
         self._record_execution(
             simulation,
             decision,
             tool_name="execute_transfer",
+            tool_schema=transfer_schema,
             arguments=execution_request.model_dump(mode="json"),
         )
         if simulation.status == "failed":
@@ -109,7 +124,9 @@ class TreasuryOrchestrator:
         if not self._live_gates_are_open(request):
             return self._response("simulated_only", decision, risk_evaluation, simulation)
 
-        live_receipt = await self._submit_live_once(decision, execution_request, simulation)
+        live_receipt = await self._submit_live_once(
+            decision, execution_request, simulation, transfer_schema
+        )
         if live_receipt is simulation:
             return self._response("simulated_only", decision, risk_evaluation, simulation)
         if live_receipt.status in {"completed", "failed"}:
@@ -135,11 +152,34 @@ class TreasuryOrchestrator:
             and self._settings.keeperhub_live_enabled
         )
 
+    @staticmethod
+    def _enforce_action_allowlist(
+        decision: AgentDecision, evaluation: RiskEvaluation
+    ) -> RiskEvaluation:
+        if not decision.requires_execution or decision.action == "TRANSFER":
+            return evaluation
+        checks = [
+            *evaluation.checks,
+            RiskCheck(
+                name="action_allowlist",
+                passed=False,
+                detail="Only Route A TRANSFER decisions may execute.",
+            ),
+        ]
+        failed_names = [check.name for check in checks if not check.passed]
+        return RiskEvaluation(
+            decision_id=decision.id,
+            allowed=False,
+            checks=checks,
+            blocked_reason=f"Failed risk checks: {', '.join(failed_names)}",
+        )
+
     async def _submit_live_once(
         self,
         decision: AgentDecision,
         request: ExecutionRequest,
         simulation: ExecutionReceipt,
+        transfer_schema: dict[str, Any],
     ) -> ExecutionReceipt:
         lock = self._live_locks.setdefault(decision.id, asyncio.Lock())
         async with lock:
@@ -157,10 +197,11 @@ class TreasuryOrchestrator:
                 receipt,
                 decision,
                 tool_name="execute_transfer",
+                tool_schema=transfer_schema,
                 arguments=request.model_dump(mode="json"),
             )
             self._record_event(
-                "KEEPERHUB_LIVE_SUBMITTED",
+                "KEEPERHUB_EXECUTION_SUBMITTED",
                 "KeeperHub live execution was submitted.",
                 decision_id=decision.id,
             )
@@ -174,6 +215,7 @@ class TreasuryOrchestrator:
     ) -> ExecuteAgentResponse:
         deadline = self._clock() + self._settings.keeperhub_poll_timeout_seconds
         last_receipt = receipt
+        status_schema = self._keeperhub.get_tool_schema("get_direct_execution_status")
         while last_receipt.status in {"pending", "running"}:
             if self._clock() >= deadline:
                 timed_out = last_receipt.model_copy(
@@ -186,6 +228,7 @@ class TreasuryOrchestrator:
                     timed_out,
                     decision,
                     tool_name="get_direct_execution_status",
+                    tool_schema=status_schema,
                     arguments={"execution_id": last_receipt.execution_id},
                 )
                 self._record_event(
@@ -196,11 +239,32 @@ class TreasuryOrchestrator:
                 return self._response(timed_out.status, decision, risk_evaluation, timed_out)
 
             await self._sleep(1.0)
+            if self._clock() >= deadline:
+                timed_out = last_receipt.model_copy(
+                    update={
+                        "error": "KeeperHub status polling timed out",
+                        "retryable": True,
+                    }
+                )
+                self._record_execution(
+                    timed_out,
+                    decision,
+                    tool_name="get_direct_execution_status",
+                    tool_schema=status_schema,
+                    arguments={"execution_id": last_receipt.execution_id},
+                )
+                self._record_event(
+                    "KEEPERHUB_POLLING_TIMED_OUT",
+                    "KeeperHub execution remains pending after the polling deadline.",
+                    decision_id=decision.id,
+                )
+                return self._response(timed_out.status, decision, risk_evaluation, timed_out)
             last_receipt = await self._keeperhub.get_status(last_receipt.execution_id)
             self._record_execution(
                 last_receipt,
                 decision,
                 tool_name="get_direct_execution_status",
+                tool_schema=status_schema,
                 arguments={"execution_id": last_receipt.execution_id},
             )
             if last_receipt.status in {"completed", "failed"}:
@@ -253,22 +317,23 @@ class TreasuryOrchestrator:
         decision: AgentDecision,
         *,
         tool_name: str,
+        tool_schema: dict[str, Any],
         arguments: dict[str, Any],
     ) -> None:
         self._audit.record_execution(
             receipt,
             decision_id=decision.id,
             tool_name=tool_name,
-            tool_schema={},
+            tool_schema=tool_schema,
             arguments=arguments,
         )
         self._persist()
 
-    def _record_event(self, event_type: str, message: str, *, decision_id: str) -> None:
+    def _record_event(
+        self, event_type: str, message: str, *, decision_id: str | None
+    ) -> None:
         self._audit.record_event(event_type, message, decision_id=decision_id)
         self._persist()
 
     def _persist(self) -> None:
-        session = getattr(self._audit, "_session", None)
-        if session is not None:
-            session.commit()
+        self._audit.commit()

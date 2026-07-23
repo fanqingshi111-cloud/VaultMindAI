@@ -103,6 +103,10 @@ class AuditService:
         self._session.add(row)
         return row
 
+    def commit(self) -> None:
+        """Durably persist the audit transition recorded by the caller."""
+        self._session.commit()
+
     def list_executions(self) -> list[KeeperHubExecution]:
         return list(
             self._session.scalars(

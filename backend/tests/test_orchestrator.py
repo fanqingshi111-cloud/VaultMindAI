@@ -4,11 +4,15 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
+import hashlib
+import json
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.orm import Session
 
 from app.config import Settings
+from app.database import init_database, make_engine
 from app.schemas import (
     AgentDecision,
     AnalyzeRequest,
@@ -19,6 +23,7 @@ from app.schemas import (
     RiskEvaluation,
 )
 from app.services.orchestrator import TreasuryOrchestrator
+from app.services.audit import AuditService
 
 
 @dataclass
@@ -70,10 +75,10 @@ class FakeAudit:
         self.risks: list[RiskEvaluation] = []
         self.executions: list[SimpleNamespace] = []
         self.event_types: list[str] = []
-        self._session = SimpleNamespace(commit=self._commit)
+        self.events: list[SimpleNamespace] = []
         self.commits = 0
 
-    def _commit(self) -> None:
+    def commit(self) -> None:
         self.commits += 1
 
     def record_decision(self, decision: AgentDecision) -> None:
@@ -87,6 +92,7 @@ class FakeAudit:
 
     def record_event(self, event_type: str, message: str, **kwargs) -> None:
         self.event_types.append(event_type)
+        self.events.append(SimpleNamespace(event_type=event_type, message=message, **kwargs))
 
 
 class FakeKeeperHub:
@@ -100,6 +106,19 @@ class FakeKeeperHub:
         self.execution = execution or ExecutionReceipt(status="pending", execution_id="direct-1")
         self.statuses = list(statuses or [])
         self.calls: list[Call] = []
+        self.schemas = {
+            "execute_transfer": {
+                "type": "object",
+                "properties": {"simulate": {"type": "boolean"}},
+            },
+            "get_direct_execution_status": {
+                "type": "object",
+                "properties": {"executionId": {"type": "string"}},
+            },
+        }
+
+    def get_tool_schema(self, tool_name: str) -> dict:
+        return self.schemas[tool_name]
 
     async def simulate(self, request) -> ExecutionReceipt:
         self.calls.append(Call("simulate", request))
@@ -167,9 +186,12 @@ def orchestrator_harness(
     statuses: list[ExecutionReceipt] | None = None,
     timeout_seconds: float = 30.0,
     clock=None,
+    sleep=no_sleep,
+    audit=None,
+    keeperhub=None,
 ):
-    audit = FakeAudit()
-    keeperhub = FakeKeeperHub(simulation or simulated_receipt(), execution, statuses)
+    audit = audit or FakeAudit()
+    keeperhub = keeperhub or FakeKeeperHub(simulation or simulated_receipt(), execution, statuses)
     settings = Settings(
         demo_recipient_address="0xrecipient",
         keeperhub_live_enabled=server_live,
@@ -186,7 +208,7 @@ def orchestrator_harness(
             audit=audit,
             keeperhub=keeperhub,
             settings=settings,
-            sleep=no_sleep,
+            sleep=sleep,
             clock=clock,
         ),
     )
@@ -219,6 +241,23 @@ async def test_blocked_decision_never_calls_keeperhub():
 
 
 @pytest.mark.asyncio
+async def test_executable_non_transfer_decision_is_fail_closed_before_mcp():
+    decision = safe_decision().model_copy(update={"action": "SUPPLY_TO_PROTOCOL"})
+    harness = orchestrator_harness(decision=decision)
+
+    result = await harness.orchestrator.execute(ExecuteAgentRequest(mode="live", confirm_live_execution=True))
+
+    assert result.outcome == "blocked"
+    assert harness.keeperhub.calls == []
+    assert result.risk_evaluation.allowed is False
+    assert result.risk_evaluation.blocked_reason == "Failed risk checks: action_allowlist"
+    assert result.risk_evaluation.checks[-1].name == "action_allowlist"
+    assert result.risk_evaluation.checks[-1].passed is False
+    assert harness.audit.risks[-1] == result.risk_evaluation
+    assert "RISK_CHECK_BLOCKED" in harness.audit.event_types
+
+
+@pytest.mark.asyncio
 async def test_hold_never_calls_keeperhub():
     harness = orchestrator_harness(
         decision=safe_decision().model_copy(
@@ -244,6 +283,28 @@ async def test_simulated_only_path_records_mcp_evidence():
     assert harness.keeperhub.calls[0].payload.idempotency_key == "decision-1"
     assert harness.audit.executions[-1].tool_name == "execute_transfer"
     assert "KEEPERHUB_SIMULATION_PASSED" in harness.audit.event_types
+
+
+@pytest.mark.asyncio
+async def test_audit_events_record_snapshot_then_simulation_then_submission():
+    harness = orchestrator_harness(
+        server_live=True,
+        execution=completed_receipt("direct-1", "0xabc"),
+    )
+
+    await harness.orchestrator.execute(
+        ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+    )
+
+    assert [event.event_type for event in harness.audit.events] == [
+        "MARKET_SNAPSHOT_RECORDED",
+        "AGENT_DECISION_CREATED",
+        "RISK_CHECK_PASSED",
+        "KEEPERHUB_SIMULATION_STARTED",
+        "KEEPERHUB_SIMULATION_PASSED",
+        "KEEPERHUB_EXECUTION_SUBMITTED",
+        "KEEPERHUB_EXECUTION_CONFIRMED",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -293,8 +354,46 @@ async def test_live_execution_polls_to_completed():
 
 
 @pytest.mark.asyncio
+async def test_audit_execution_rows_hash_the_discovered_tool_schemas():
+    engine = make_engine("sqlite://")
+    init_database(engine)
+    with Session(engine) as session:
+        audit = AuditService(session)
+        keeperhub = FakeKeeperHub(
+            simulated_receipt(),
+            pending_receipt("direct-1"),
+            [completed_receipt("direct-1", "0xabc")],
+        )
+        harness = orchestrator_harness(
+            server_live=True,
+            audit=audit,
+            keeperhub=keeperhub,
+        )
+
+        await harness.orchestrator.execute(
+            ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+        )
+        rows = list(reversed(audit.list_executions()))
+
+    def schema_hash(schema: dict) -> str:
+        encoded = json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
+        return hashlib.sha256(encoded).hexdigest()
+
+    assert [row.tool_name for row in rows] == [
+        "execute_transfer",
+        "execute_transfer",
+        "get_direct_execution_status",
+    ]
+    assert [row.tool_schema_hash for row in rows] == [
+        schema_hash(keeperhub.schemas["execute_transfer"]),
+        schema_hash(keeperhub.schemas["execute_transfer"]),
+        schema_hash(keeperhub.schemas["get_direct_execution_status"]),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_poll_timeout_preserves_last_pending_state_and_is_retryable():
-    moments = iter([0.0, 0.0, 2.0])
+    moments = iter([0.0, 0.0, 0.0, 2.0])
     harness = orchestrator_harness(
         server_live=True,
         execution=pending_receipt("direct-1"),
@@ -312,6 +411,31 @@ async def test_poll_timeout_preserves_last_pending_state_and_is_retryable():
     assert result.execution_receipt.retryable is True
     assert result.execution_receipt.error == "KeeperHub status polling timed out"
     assert [call.name for call in harness.keeperhub.calls].count("execute") == 1
+
+
+@pytest.mark.asyncio
+async def test_poll_timeout_after_sleep_makes_no_late_status_call():
+    now = [0.0]
+
+    async def advance_past_deadline(_: float) -> None:
+        now[0] = 2.0
+
+    harness = orchestrator_harness(
+        server_live=True,
+        execution=pending_receipt("direct-1"),
+        timeout_seconds=1.0,
+        clock=lambda: now[0],
+        sleep=advance_past_deadline,
+    )
+
+    result = await harness.orchestrator.execute(
+        ExecuteAgentRequest(mode="live", confirm_live_execution=True)
+    )
+
+    assert result.outcome == "pending"
+    assert result.execution_receipt.retryable is True
+    assert result.execution_receipt.error == "KeeperHub status polling timed out"
+    assert "get_status" not in [call.name for call in harness.keeperhub.calls]
 
 
 @pytest.mark.asyncio

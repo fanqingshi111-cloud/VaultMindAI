@@ -72,6 +72,18 @@ async def test_simulate_calls_execute_transfer_with_boolean_true():
 
 
 @pytest.mark.asyncio
+async def test_discovered_tool_schemas_are_available_for_audit_evidence():
+    transfer_schema = required_tools()[1].inputSchema
+    status_schema = required_tools()[2].inputSchema
+    adapter = await ready_adapter(FakeSessionFactory(tools=required_tools()))
+
+    assert adapter.get_tool_schema("execute_transfer") == transfer_schema
+    assert adapter.get_tool_schema("get_direct_execution_status") == status_schema
+    with pytest.raises(ValueError, match="not available"):
+        adapter.get_tool_schema("tools_documentation")
+
+
+@pytest.mark.asyncio
 async def test_execute_never_sends_simulation_true():
     fake = FakeSessionFactory(
         tools=required_tools(),
