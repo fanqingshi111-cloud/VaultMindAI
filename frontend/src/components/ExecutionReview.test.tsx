@@ -44,6 +44,27 @@ const simulation = {
   created_at: '2026-07-24T12:00:00Z',
 } satisfies ExecutionRecord
 
+const replacementAnalysis = {
+  ...analysis,
+  decision: {
+    ...analysis.decision,
+    id: 'decision-2',
+    target_address: '0x3333333333333333333333333333333333333333',
+  },
+  risk_preview: {
+    ...analysis.risk_preview,
+    decision_id: 'decision-2',
+  },
+} satisfies AnalyzeResult
+
+const replacementSimulation = {
+  ...simulation,
+  id: 2,
+  decision_id: 'decision-2',
+  sender_address: '0x4444444444444444444444444444444444444444',
+  created_at: '2026-07-24T12:01:00Z',
+} satisfies ExecutionRecord
+
 describe('ExecutionReview', () => {
   it('requires explicit acknowledgement before confirming the bound decision', async () => {
     const onConfirm = vi.fn()
@@ -66,7 +87,91 @@ describe('ExecutionReview', () => {
     expect(onConfirm).toHaveBeenCalledWith('decision-1')
   })
 
-  it('shows the exact live gate reason and remains blocked', () => {
+  it('does not carry acknowledgement to a replacement decision and simulation', async () => {
+    const onConfirm = vi.fn()
+    const { rerender } = render(
+      <ExecutionReview
+        analysis={analysis}
+        simulation={simulation}
+        liveBlockReason={null}
+        pending={false}
+        onCancel={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    )
+    const acknowledgement = screen.getByRole('checkbox')
+    await userEvent.click(acknowledgement)
+
+    rerender(
+      <ExecutionReview
+        analysis={replacementAnalysis}
+        simulation={replacementSimulation}
+        liveBlockReason={null}
+        pending={false}
+        onCancel={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    )
+
+    const confirm = screen.getByRole('button', { name: 'Execute via KeeperHub MCP' })
+    expect(screen.getByText(replacementAnalysis.decision.target_address!)).toBeVisible()
+    expect(screen.getByText(replacementSimulation.sender_address!)).toBeVisible()
+    expect(acknowledgement).not.toBeChecked()
+    expect(confirm).toBeDisabled()
+    await userEvent.click(confirm)
+    expect(onConfirm).not.toHaveBeenCalled()
+
+    await userEvent.click(acknowledgement)
+    await userEvent.click(confirm)
+    expect(onConfirm).toHaveBeenCalledOnce()
+    expect(onConfirm).toHaveBeenCalledWith('decision-2')
+  })
+
+  it('does not carry acknowledgement to replacement simulation evidence for the same decision', async () => {
+    const onConfirm = vi.fn()
+    const { rerender } = render(
+      <ExecutionReview
+        analysis={analysis}
+        simulation={simulation}
+        liveBlockReason={null}
+        pending={false}
+        onCancel={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    )
+    const acknowledgement = screen.getByRole('checkbox')
+    await userEvent.click(acknowledgement)
+
+    const newerSimulation = {
+      ...simulation,
+      id: 3,
+      sender_address: '0x5555555555555555555555555555555555555555',
+      created_at: '2026-07-24T12:02:00Z',
+    } satisfies ExecutionRecord
+    rerender(
+      <ExecutionReview
+        analysis={analysis}
+        simulation={newerSimulation}
+        liveBlockReason={null}
+        pending={false}
+        onCancel={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    )
+
+    const confirm = screen.getByRole('button', { name: 'Execute via KeeperHub MCP' })
+    expect(screen.getByText(newerSimulation.sender_address!)).toBeVisible()
+    expect(acknowledgement).not.toBeChecked()
+    expect(confirm).toBeDisabled()
+
+    await userEvent.click(acknowledgement)
+    await userEvent.click(confirm)
+    expect(onConfirm).toHaveBeenCalledOnce()
+    expect(onConfirm).toHaveBeenCalledWith('decision-1')
+  })
+
+  it('shows the exact live gate reason and remains blocked after acknowledgement', async () => {
+    const onConfirm = vi.fn()
     render(
       <ExecutionReview
         analysis={analysis}
@@ -74,11 +179,48 @@ describe('ExecutionReview', () => {
         liveBlockReason="Live execution is disabled by backend configuration."
         pending={false}
         onCancel={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    )
+    await userEvent.click(screen.getByRole('checkbox'))
+    expect(screen.getByText('Live execution is disabled by backend configuration.')).toBeVisible()
+    const confirm = screen.getByRole('button', { name: 'Execute via KeeperHub MCP' })
+    expect(confirm).toBeDisabled()
+    await userEvent.click(confirm)
+    expect(onConfirm).not.toHaveBeenCalled()
+  })
+
+  it('locks every control and ignores Escape while a live submission is pending', async () => {
+    const onCancel = vi.fn()
+    const { rerender } = render(
+      <ExecutionReview
+        analysis={analysis}
+        simulation={simulation}
+        liveBlockReason={null}
+        pending={false}
+        onCancel={onCancel}
         onConfirm={vi.fn()}
       />,
     )
-    expect(screen.getByText('Live execution is disabled by backend configuration.')).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Execute via KeeperHub MCP' })).toBeDisabled()
+    const acknowledgement = screen.getByRole('checkbox')
+    await userEvent.click(acknowledgement)
+    rerender(
+      <ExecutionReview
+        analysis={analysis}
+        simulation={simulation}
+        liveBlockReason={null}
+        pending
+        onCancel={onCancel}
+        onConfirm={vi.fn()}
+      />,
+    )
+
+    expect(acknowledgement).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Submitting…' })).toBeDisabled()
+    screen.getByRole('dialog').focus()
+    await userEvent.keyboard('{Escape}')
+    expect(onCancel).not.toHaveBeenCalled()
   })
 
   it('traps focus, closes on Escape, and returns focus to the trigger', async () => {
@@ -100,6 +242,8 @@ describe('ExecutionReview', () => {
     await userEvent.click(screen.getByRole('checkbox'))
     await userEvent.keyboard('{Shift>}{Tab}{/Shift}')
     expect(screen.getByRole('button', { name: 'Execute via KeeperHub MCP' })).toHaveFocus()
+    await userEvent.keyboard('{Tab}')
+    expect(screen.getByRole('checkbox')).toHaveFocus()
     await userEvent.keyboard('{Escape}')
     expect(onCancel).toHaveBeenCalledOnce()
     unmount()

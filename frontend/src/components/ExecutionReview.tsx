@@ -12,7 +12,14 @@ export interface ExecutionReviewProps {
 }
 
 export function ExecutionReview(props: ExecutionReviewProps) {
-  const [acknowledged, setAcknowledged] = useState(false)
+  const reviewIdentity = JSON.stringify([
+    props.analysis.decision.id,
+    props.simulation.id,
+    props.simulation.decision_id,
+    props.simulation.created_at,
+  ])
+  const [acknowledgedIdentity, setAcknowledgedIdentity] = useState<string | null>(null)
+  const acknowledged = acknowledgedIdentity === reviewIdentity
   const dialogRef = useRef<HTMLElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -72,7 +79,7 @@ export function ExecutionReview(props: ExecutionReviewProps) {
           <input
             type="checkbox"
             checked={acknowledged}
-            onChange={(event) => setAcknowledged(event.target.checked)}
+            onChange={(event) => setAcknowledgedIdentity(event.target.checked ? reviewIdentity : null)}
             disabled={props.pending}
           />
           I reviewed the full recipient, amount, network, and simulation result.
