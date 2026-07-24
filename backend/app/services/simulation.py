@@ -209,9 +209,9 @@ class KeeperHubSimulationClient:
             return "gas estimate must be a positive integer string"
         return None
 
-    def _http_response_evidence(self, response: httpx.Response) -> dict[str, Any]:
+    def _http_response_evidence(self, http_response: httpx.Response) -> dict[str, Any]:
         try:
-            body: Any = response.json()
+            body: Any = http_response.json()
         except (json.JSONDecodeError, ValueError):
             body = {}
         return self._response_evidence(body)

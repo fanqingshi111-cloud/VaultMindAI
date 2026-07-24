@@ -169,3 +169,29 @@ def test_rejects_named_expression_globally():
     source = SIMULATION_PATH.read_text(encoding="utf-8") + "\nif (safe := True):\n    pass\n"
 
     assert "forbidden assignment form" in _errors(source)
+
+
+def test_rejects_match_capture_rebinding_simulation_body():
+    source = SIMULATION_PATH.read_text(encoding="utf-8").replace(
+        "                response = await client.post(\n",
+        "                match {\"simulate\": False}:\n"
+        "                    case body:\n"
+        "                        pass\n"
+        "                response = await client.post(\n",
+        1,
+    )
+
+    assert "forbidden structural pattern matching" in _errors(source)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "\ntry:\n    pass\nexcept Exception as response:\n    pass\n",
+        "\ndef body():\n    pass\n",
+    ],
+)
+def test_rejects_non_name_protected_identifier_bindings(snippet: str):
+    source = SIMULATION_PATH.read_text(encoding="utf-8") + snippet
+
+    assert "unapproved protected identifier binding" in _errors(source)

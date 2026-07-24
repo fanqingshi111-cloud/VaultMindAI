@@ -88,7 +88,8 @@ EXPECTED_CALL_TARGETS = Counter(
         "attr:name:payload.get": 11,
         "attr:name:re.compile": 1,
         "attr:name:receipt.model_copy": 1,
-        "attr:name:response.json": 2,
+        "attr:name:http_response.json": 1,
+        "attr:name:response.json": 1,
         "attr:name:secret.get_secret_value": 2,
         "attr:name:self._attach_invocation": 7,
         "attr:name:self._failed": 9,
@@ -167,7 +168,7 @@ EXPECTED_PROTECTED_NAME_STORES.update(
             "body",
             "AnnAssign(target=Name(id='body', ctx=Store()), "
             "annotation=Name(id='Any', ctx=Load()), "
-            "value=Call(func=Attribute(value=Name(id='response', ctx=Load()), "
+            "value=Call(func=Attribute(value=Name(id='http_response', ctx=Load()), "
             "attr='json', ctx=Load())), simple=1)",
         ): 1,
         (
@@ -281,6 +282,37 @@ def _is_body_with_strict_simulation(node: ast.AST) -> bool:
     return False
 
 
+def _non_name_protected_bindings(node: ast.AST) -> set[str]:
+    bindings: set[str] = set()
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        bindings.add(node.name)
+    elif isinstance(node, ast.arg):
+        bindings.add(node.arg)
+    elif isinstance(node, ast.ExceptHandler) and node.name is not None:
+        bindings.add(node.name)
+    elif isinstance(node, ast.MatchAs) and node.name is not None:
+        bindings.add(node.name)
+    elif isinstance(node, ast.MatchStar) and node.name is not None:
+        bindings.add(node.name)
+    elif isinstance(node, ast.MatchMapping) and node.rest is not None:
+        bindings.add(node.rest)
+    elif isinstance(node, (ast.Global, ast.Nonlocal)):
+        bindings.update(node.names)
+    elif isinstance(node, (ast.Import, ast.ImportFrom)):
+        for alias in node.names:
+            bindings.add(alias.name.split(".", maxsplit=1)[0])
+            if alias.asname is not None:
+                bindings.add(alias.asname)
+    else:
+        type_alias = getattr(ast, "TypeAlias", None)
+        if type_alias is not None and isinstance(node, type_alias):
+            if isinstance(node.name, ast.Name):
+                bindings.add(node.name.id)
+            elif isinstance(node.name, str):
+                bindings.add(node.name)
+    return bindings & PROTECTED_STORE_NAMES
+
+
 def check_source(source: str) -> list[str]:
     try:
         tree = ast.parse(source)
@@ -350,12 +382,22 @@ def check_source(source: str) -> list[str]:
     for node in nodes:
         if isinstance(node, (ast.AugAssign, ast.NamedExpr)):
             errors.append("forbidden assignment form")
+        if isinstance(node, (ast.Match, ast.MatchAs, ast.MatchStar, ast.MatchMapping)):
+            errors.append("forbidden structural pattern matching")
+        if _non_name_protected_bindings(node):
+            errors.append("unapproved protected identifier binding")
         if (
             isinstance(node, ast.Name)
             and isinstance(node.ctx, ast.Load)
             and node.id in DYNAMIC_NAME_LOADS
         ):
             errors.append(f"dynamic primitive reference: {node.id}")
+        if (
+            isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Del)
+            and node.id in PROTECTED_STORE_NAMES
+        ):
+            errors.append("unapproved protected identifier binding")
         if isinstance(node, ast.Attribute):
             if _is_name(node.value, "httpx") and node.attr not in ALLOWED_HTTPX_MEMBERS:
                 errors.append(f"unapproved httpx member: {node.attr}")
