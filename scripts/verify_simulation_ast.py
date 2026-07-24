@@ -153,6 +153,36 @@ EXPECTED_CLIENT_STORE_SHAPE = (
     "Name(id='client', ctx=Store())",
 )
 PROTECTED_STORE_NAMES = {"body", "url", "response", "client"}
+NON_NAME_BINDING_FIELDS: dict[type[ast.AST], tuple[str, ...]] = {
+    ast.FunctionDef: ("name",),
+    ast.AsyncFunctionDef: ("name",),
+    ast.ClassDef: ("name",),
+    ast.arg: ("arg",),
+    ast.ExceptHandler: ("name",),
+    ast.MatchAs: ("name",),
+    ast.MatchStar: ("name",),
+    ast.MatchMapping: ("rest",),
+    ast.Global: ("names",),
+    ast.Nonlocal: ("names",),
+    ast.alias: ("name", "asname"),
+}
+TYPE_ALIAS_NODE = getattr(ast, "TypeAlias", None)
+if TYPE_ALIAS_NODE is not None:
+    NON_NAME_BINDING_FIELDS[TYPE_ALIAS_NODE] = ("name",)
+TYPE_PARAMETER_NODES = tuple(
+    node_type
+    for node_type in (
+        getattr(ast, "TypeVar", None),
+        getattr(ast, "ParamSpec", None),
+        getattr(ast, "TypeVarTuple", None),
+    )
+    if node_type is not None
+)
+for type_parameter_node in TYPE_PARAMETER_NODES:
+    NON_NAME_BINDING_FIELDS[type_parameter_node] = ("name",)
+TYPE_PARAMETER_OWNERS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+if TYPE_ALIAS_NODE is not None:
+    TYPE_PARAMETER_OWNERS += (TYPE_ALIAS_NODE,)
 EXPECTED_PROTECTED_NAME_STORES = Counter(
     {
         (
@@ -282,35 +312,39 @@ def _is_body_with_strict_simulation(node: ast.AST) -> bool:
     return False
 
 
+def _binding_field_values(value: object) -> set[str]:
+    if isinstance(value, str):
+        return {value}
+    if isinstance(value, ast.Name):
+        return {value.id}
+    if isinstance(value, (list, tuple)):
+        return set().union(*(_binding_field_values(item) for item in value))
+    return set()
+
+
 def _non_name_protected_bindings(node: ast.AST) -> set[str]:
     bindings: set[str] = set()
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        bindings.add(node.name)
-    elif isinstance(node, ast.arg):
-        bindings.add(node.arg)
-    elif isinstance(node, ast.ExceptHandler) and node.name is not None:
-        bindings.add(node.name)
-    elif isinstance(node, ast.MatchAs) and node.name is not None:
-        bindings.add(node.name)
-    elif isinstance(node, ast.MatchStar) and node.name is not None:
-        bindings.add(node.name)
-    elif isinstance(node, ast.MatchMapping) and node.rest is not None:
-        bindings.add(node.rest)
-    elif isinstance(node, (ast.Global, ast.Nonlocal)):
-        bindings.update(node.names)
-    elif isinstance(node, (ast.Import, ast.ImportFrom)):
-        for alias in node.names:
-            bindings.add(alias.name.split(".", maxsplit=1)[0])
-            if alias.asname is not None:
-                bindings.add(alias.asname)
-    else:
-        type_alias = getattr(ast, "TypeAlias", None)
-        if type_alias is not None and isinstance(node, type_alias):
-            if isinstance(node.name, ast.Name):
-                bindings.add(node.name.id)
-            elif isinstance(node.name, str):
-                bindings.add(node.name)
+    for node_type, fields in NON_NAME_BINDING_FIELDS.items():
+        if not isinstance(node, node_type):
+            continue
+        for field in fields:
+            values = _binding_field_values(getattr(node, field, None))
+            if isinstance(node, ast.alias) and field == "name":
+                values = {value.split(".", maxsplit=1)[0] for value in values}
+            bindings.update(values)
     return bindings & PROTECTED_STORE_NAMES
+
+
+def _has_type_parameters(node: ast.AST) -> bool:
+    return isinstance(node, TYPE_PARAMETER_OWNERS) and bool(
+        getattr(node, "type_params", ())
+    )
+
+
+def _has_protected_type_parameter(node: ast.AST) -> bool:
+    return isinstance(node, TYPE_PARAMETER_NODES) and bool(
+        _non_name_protected_bindings(node)
+    )
 
 
 def check_source(source: str) -> list[str]:
@@ -384,6 +418,10 @@ def check_source(source: str) -> list[str]:
             errors.append("forbidden assignment form")
         if isinstance(node, (ast.Match, ast.MatchAs, ast.MatchStar, ast.MatchMapping)):
             errors.append("forbidden structural pattern matching")
+        if _has_type_parameters(node):
+            errors.append("forbidden type parameters")
+        if _has_protected_type_parameter(node):
+            errors.append("unapproved protected type parameter")
         if _non_name_protected_bindings(node):
             errors.append("unapproved protected identifier binding")
         if (

@@ -195,3 +195,24 @@ def test_rejects_non_name_protected_identifier_bindings(snippet: str):
     source = SIMULATION_PATH.read_text(encoding="utf-8") + snippet
 
     assert "unapproved protected identifier binding" in _errors(source)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "\ndef helper[body]():\n    pass\n",
+        "\nclass Helper[url]:\n    pass\n",
+        "\ndef helper[**client]():\n    pass\n",
+        "\ndef helper[*response]():\n    pass\n",
+    ],
+)
+def test_rejects_protected_pep_695_type_parameters(snippet: str):
+    source = SIMULATION_PATH.read_text(encoding="utf-8") + snippet
+
+    assert "unapproved protected type parameter" in _errors(source)
+
+
+def test_rejects_nonprotected_pep_695_type_parameters_globally():
+    source = SIMULATION_PATH.read_text(encoding="utf-8") + "\ndef helper[Item]():\n    pass\n"
+
+    assert "forbidden type parameters" in _errors(source)
