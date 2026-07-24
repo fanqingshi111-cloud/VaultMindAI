@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { apiClient } from './api'
-import { AgentDecision } from './components/AgentDecision'
-import { AuditTimeline } from './components/AuditTimeline'
-import { LiveConfirmDialog } from './components/LiveConfirmDialog'
-import { Overview } from './components/Overview'
-import { TransactionExplorer } from './components/TransactionExplorer'
+import { AgentActivity } from './components/AgentActivity'
+import { AppShell } from './components/AppShell'
+import { ContextInspector, type InspectorTab } from './components/ContextInspector'
+import { ExecutionReview } from './components/ExecutionReview'
+import { ObjectiveComposer, type OperatorAction } from './components/ObjectiveComposer'
+import { StatusBanner } from './components/StatusBanner'
+import { SystemPanel } from './components/SystemPanel'
+import { TaskSidebar } from './components/TaskSidebar'
 import type {
   AnalyzeResult,
   AuditEvent,
@@ -16,6 +19,7 @@ import type {
   Portfolio,
   VaultMindApi,
 } from './types'
+import { derivePersistedTasks } from './workspace'
 
 interface Props {
   api?: VaultMindApi
@@ -31,41 +35,110 @@ export default function App({ api = apiClient }: Props) {
   const [events, setEvents] = useState<AuditEvent[]>([])
   const [objective, setObjective] = useState('Preserve capital and validate a small Sepolia ETH transfer')
   const [pending, setPending] = useState<'analyze' | 'simulate' | 'live' | null>(null)
-  const [confirming, setConfirming] = useState(false)
+  const [activeInspectorTab, setActiveInspectorTab] = useState<InspectorTab>('context')
+  const [selectedDecisionId, setSelectedDecisionId] = useState<string>()
+  const [reviewing, setReviewing] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [liveStatusUnknown, setLiveStatusUnknown] = useState(false)
   const [error, setError] = useState<string | null>(null)
-
-  const refreshEvidence = useCallback(async () => {
-    const [nextExecutions, nextEvents] = await Promise.all([api.executions(), api.audit()])
-    setExecutions(nextExecutions)
-    setEvents(nextEvents)
-  }, [api])
 
   useEffect(() => {
     let active = true
-    Promise.all([api.health(), api.portfolio(), api.market(), api.executions(), api.audit()])
-      .then(([nextHealth, nextPortfolio, nextMarket, nextExecutions, nextEvents]) => {
-        if (!active) return
-        setHealth(nextHealth)
-        setPortfolio(nextPortfolio)
-        setMarket(nextMarket)
-        setExecutions(nextExecutions)
-        setEvents(nextEvents)
-      })
-      .catch((caught: unknown) => active && setError(caught instanceof Error ? caught.message : 'Unable to load dashboard'))
+    Promise.allSettled([
+      api.health(),
+      api.portfolio(),
+      api.market(),
+      api.executions(),
+      api.audit(),
+    ]).then(([healthResult, portfolioResult, marketResult, executionResult, auditResult]) => {
+      if (!active) return
+      if (healthResult.status === 'fulfilled') setHealth(healthResult.value)
+      if (portfolioResult.status === 'fulfilled') setPortfolio(portfolioResult.value)
+      if (marketResult.status === 'fulfilled') setMarket(marketResult.value)
+      if (executionResult.status === 'fulfilled') setExecutions(executionResult.value)
+      if (auditResult.status === 'fulfilled') setEvents(auditResult.value)
+      if (
+        healthResult.status === 'rejected'
+        || portfolioResult.status === 'rejected'
+        || marketResult.status === 'rejected'
+        || executionResult.status === 'rejected'
+        || auditResult.status === 'rejected'
+      ) {
+        setError('Some workspace data is unavailable. Loaded evidence is preserved.')
+      }
+    })
     return () => { active = false }
   }, [api])
 
+  const tasks = useMemo(() => derivePersistedTasks(executions), [executions])
+  const activeDecisionId = selectedDecisionId ?? analysis?.decision.id
+  const selectedDecisionMatchesAnalysis = analysis?.decision.id === activeDecisionId
+  const matchingSimulation = useMemo(
+    () => executions
+      .filter((row) =>
+        row.decision_id === activeDecisionId
+        && row.transport === 'keeperhub_rest'
+        && row.tool_name === 'execute_transfer_simulation'
+        && row.status === 'simulated',
+      )
+      .sort((left, right) =>
+        right.created_at.localeCompare(left.created_at) || right.id - left.id,
+      )[0],
+    [activeDecisionId, executions],
+  )
+
+  const nextAction: OperatorAction = !analysis
+    ? 'analyze'
+    : !selectedDecisionMatchesAnalysis
+      || liveStatusUnknown
+      || !analysis.risk_preview.allowed
+      || !analysis.decision.requires_execution
+      ? null
+      : !matchingSimulation
+        ? 'simulate'
+        : 'review'
+
   const liveBlockReason = useMemo(() => {
-    if (!health?.simulation?.configured) return 'KeeperHub REST simulation is not configured.'
+    if (!health?.simulation.configured) return 'REST simulation is not configured.'
     if (!health?.mcp.ready) return 'KeeperHub MCP is not ready.'
     if (!health.live_enabled) return 'Live execution is disabled by backend configuration.'
     if (!analysis?.decision.requires_execution) return 'No executable decision is available.'
+    if (!selectedDecisionMatchesAnalysis) return 'Selected task does not match the displayed decision.'
     if (!analysis.risk_preview.allowed) return analysis.risk_preview.blocked_reason ?? 'Risk evaluation blocked execution.'
     if (!analysis.decision.target_address) return 'The decision has no recipient address.'
+    if (!matchingSimulation) return 'A successful simulation for this decision is required.'
+    if (liveStatusUnknown) return 'Execution status unknown. Check Audit before retrying.'
     return null
-  }, [analysis, health])
+  }, [analysis, health, liveStatusUnknown, matchingSimulation, selectedDecisionMatchesAnalysis])
+
+  function resetTask() {
+    setAnalysis(null)
+    setResult(null)
+    setSelectedDecisionId(undefined)
+    setReviewing(false)
+    setLiveStatusUnknown(false)
+    setError(null)
+    setObjective('Preserve capital and validate a small Sepolia ETH transfer')
+    setActiveInspectorTab('context')
+  }
+
+  async function refreshEvidence() {
+    const [executionResult, auditResult] = await Promise.allSettled([
+      api.executions(),
+      api.audit(),
+    ])
+    if (executionResult.status === 'fulfilled') setExecutions(executionResult.value)
+    if (auditResult.status === 'fulfilled') setEvents(auditResult.value)
+    if (executionResult.status === 'rejected' || auditResult.status === 'rejected') {
+      setError('Evidence refresh incomplete. Previously loaded evidence is preserved.')
+    }
+  }
 
   async function runAnalyze() {
+    setSelectedDecisionId(undefined)
+    setResult(null)
+    setReviewing(false)
+    setLiveStatusUnknown(false)
     setPending('analyze')
     setError(null)
     try {
@@ -73,8 +146,9 @@ export default function App({ api = apiClient }: Props) {
         risk_profile: portfolio?.risk_profile ?? 'MEDIUM',
         objective,
       })
-      setResult(null)
       setAnalysis(nextAnalysis)
+      setSelectedDecisionId(nextAnalysis.decision.id)
+      setActiveInspectorTab('decision')
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Analysis failed')
     } finally {
@@ -82,83 +156,150 @@ export default function App({ api = apiClient }: Props) {
     }
   }
 
-  async function runExecution(mode: 'simulate' | 'live') {
-    setPending(mode)
+  async function runSimulation() {
+    setPending('simulate')
     setError(null)
     try {
       const nextResult = await api.execute({
-        mode,
-        confirm_live_execution: mode === 'live',
+        mode: 'simulate',
+        confirm_live_execution: false,
         ...(analysis ? { confirmed_decision_id: analysis.decision.id } : {}),
       })
       setResult(nextResult)
-      setAnalysis({ decision: nextResult.decision, risk_preview: nextResult.risk_evaluation })
+      setAnalysis({
+        decision: nextResult.decision,
+        risk_preview: nextResult.risk_evaluation,
+      })
+      setSelectedDecisionId(nextResult.decision.id)
       await refreshEvidence()
-      if (mode === 'live') setConfirming(false)
+      setActiveInspectorTab('execution')
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Execution failed')
+      setError(caught instanceof Error ? caught.message : 'Simulation failed')
+    } finally {
+      setPending(null)
+    }
+  }
+
+  async function runLiveExecution(decisionId: string) {
+    if (
+      pending !== null
+      || !analysis
+      || decisionId !== analysis.decision.id
+      || decisionId !== activeDecisionId
+      || matchingSimulation?.decision_id !== decisionId
+      || liveBlockReason !== null
+    ) return
+    setPending('live')
+    setError(null)
+    setLiveStatusUnknown(false)
+    try {
+      const nextResult = await api.execute({
+        mode: 'live',
+        confirm_live_execution: true,
+        confirmed_decision_id: decisionId,
+      })
+      setResult(nextResult)
+      setAnalysis({
+        decision: nextResult.decision,
+        risk_preview: nextResult.risk_evaluation,
+      })
+      await refreshEvidence()
+      setReviewing(false)
+      setActiveInspectorTab('execution')
+    } catch {
+      setLiveStatusUnknown(true)
+      setReviewing(false)
+      setError('Execution status unknown. Check Audit before retrying.')
+      await refreshEvidence()
+      setActiveInspectorTab('audit')
     } finally {
       setPending(null)
     }
   }
 
   return (
-    <main className="shell">
-      <header className="topbar">
-        <div>
-          <p className="eyebrow">MCP-only treasury operator</p>
-          <h1>VaultMind <span>Control Surface</span></h1>
-        </div>
-        <div className="network">
-          <span className="network-dot" aria-hidden="true" />
-          Sepolia · Chain 11155111
-        </div>
-      </header>
-
-      {error && <div className="error-banner" role="alert">{error}</div>}
-
-      <div className="dashboard-grid">
-        <Overview health={health} portfolio={portfolio} market={market} />
-        <section className="panel controls" aria-labelledby="controls-title">
-          <div className="panel-heading">
-            <div>
-              <p className="eyebrow">Execution controls</p>
-              <h2 id="controls-title">Operator actions</h2>
-            </div>
-          </div>
-          <label htmlFor="objective">Treasury objective</label>
-          <textarea id="objective" value={objective} onChange={(event) => setObjective(event.target.value)} rows={3} />
-          <div className="action-row">
-            <button type="button" className="button primary" onClick={runAnalyze} disabled={pending !== null || !objective.trim()}>
-              {pending === 'analyze' ? 'Analyzing…' : 'Analyze'}
-            </button>
-            <button type="button" className="button secondary" onClick={() => runExecution('simulate')} disabled={pending !== null || health?.simulation?.configured !== true}>
-              {pending === 'simulate' ? 'Simulating…' : 'Simulate'}
-            </button>
-            <button type="button" className="button live" onClick={() => setConfirming(true)} disabled={pending !== null || liveBlockReason !== null} aria-describedby="live-gate">
-              Live Execute
-            </button>
-          </div>
-          <p id="live-gate" className="gate-note">{liveBlockReason ?? 'Live gate satisfied. A separate confirmation is still required.'}</p>
-        </section>
-
-        <AgentDecision analysis={analysis} />
-        <TransactionExplorer result={result} executions={executions} decisionId={analysis?.decision.id} />
-        <AuditTimeline events={events} />
-      </div>
-
-      <footer>
-        Browser boundary: this interface calls VaultMind API endpoints only. KeeperHub access remains server-side over MCP.
-      </footer>
-
-      {confirming && analysis?.decision.target_address && (
-        <LiveConfirmDialog
-          recipient={analysis.decision.target_address}
+    <>
+      <AppShell
+        sidebar={
+          <TaskSidebar
+            health={health}
+            tasks={tasks}
+            activeDecisionId={activeDecisionId}
+            currentTitle={objective.trim() || 'Untitled task'}
+            onNewTask={resetTask}
+            onSelectTask={(decisionId) => {
+              setReviewing(false)
+              setSelectedDecisionId(decisionId)
+              setActiveInspectorTab('execution')
+            }}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
+        }
+        workspace={
+          <>
+            {error && <StatusBanner message={error} tone="error" />}
+            <AgentActivity
+              analysis={analysis}
+              result={result}
+              pending={pending}
+              simulationReady={Boolean(matchingSimulation)}
+              onSelectDecision={() => setActiveInspectorTab('decision')}
+              onSelectExecution={() => setActiveInspectorTab('execution')}
+            />
+            <ObjectiveComposer
+              objective={objective}
+              pending={pending}
+              nextAction={nextAction}
+              disabledReason={
+                nextAction === 'analyze' && !objective.trim()
+                  ? 'Enter a treasury objective.'
+                  : nextAction === 'simulate' && !health?.simulation.configured
+                    ? 'REST simulation is unavailable.'
+                    : null
+              }
+              onObjectiveChange={setObjective}
+              onAnalyze={runAnalyze}
+              onSimulate={runSimulation}
+              onReview={() => setReviewing(true)}
+            />
+          </>
+        }
+        inspector={
+          <ContextInspector
+            activeTab={activeInspectorTab}
+            onTabChange={setActiveInspectorTab}
+            health={health}
+            portfolio={portfolio}
+            market={market}
+            analysis={analysis}
+            result={result}
+            executions={executions}
+            events={events}
+            selectedDecisionId={activeDecisionId}
+          />
+        }
+      />
+      {reviewing
+        && analysis
+        && matchingSimulation
+        && selectedDecisionMatchesAnalysis
+        && (
+        <ExecutionReview
+          analysis={analysis}
+          simulation={matchingSimulation}
+          liveBlockReason={liveBlockReason}
           pending={pending === 'live'}
-          onCancel={() => setConfirming(false)}
-          onConfirm={() => runExecution('live')}
+          onCancel={() => setReviewing(false)}
+          onConfirm={runLiveExecution}
+        />
+        )}
+      {settingsOpen && (
+        <SystemPanel
+          health={health}
+          apiTarget={window.location.origin}
+          onClose={() => setSettingsOpen(false)}
         />
       )}
-    </main>
+    </>
   )
 }
