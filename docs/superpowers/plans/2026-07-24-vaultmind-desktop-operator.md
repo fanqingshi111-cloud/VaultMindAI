@@ -1454,14 +1454,24 @@ it('binds live confirmation to the displayed decision and matching simulation', 
 })
 
 it('preserves completed evidence when an audit refresh fails', async () => {
+  const analyzed = await fakeApi().analyze()
   const api = fakeApi({
     audit: vi.fn()
       .mockResolvedValueOnce([])
       .mockRejectedValueOnce(new Error('Audit refresh unavailable')),
     executions: vi.fn().mockResolvedValue([completedMcpRecord]),
+    execute: vi.fn().mockResolvedValue({
+      outcome: 'simulated_only',
+      decision: analyzed.decision,
+      risk_evaluation: analyzed.risk_preview,
+      execution_receipt: null,
+    }),
   })
   render(<App api={api as never} />)
   expect(await screen.findByText('Transfer · decision')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Analyze' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Run Simulation' }))
+  expect(await screen.findByText('Evidence refresh incomplete. Previously loaded evidence is preserved.')).toBeVisible()
   await userEvent.click(screen.getByRole('tab', { name: 'Execution' }))
   expect(screen.getByText('KeeperHub MCP submission')).toBeVisible()
 })
