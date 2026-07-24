@@ -68,6 +68,17 @@ def test_current_simulation_source_is_accepted():
             "\nasync def unsafe():\n    await factory()(url, json=unsafe_body)\n",
             "indirect call target",
         ),
+        (
+            "\nasync def unsafe(response, client):\n"
+            "    unsafe_body = response._request._content\n"
+            "    await client._transport.handle_async_request(response._request)\n",
+            "private attribute",
+        ),
+        (
+            "\ndef unsafe():\n    body['simulate'] = False\n",
+            "attribute or subscript assignment",
+        ),
+        ("\ndef unsafe():\n    harmless()\n", "call target set"),
         ("\nimport os\n", "invalid import"),
     ],
 )
@@ -83,3 +94,55 @@ def test_requires_literal_true_simulation_flag():
     )
 
     assert any("simulate" in error for error in _errors(source))
+
+
+def test_rejects_removed_legitimate_call():
+    source = SIMULATION_PATH.read_text(encoding="utf-8").replace(
+        "return self._failed(error)", "return error", 1
+    )
+
+    assert any("call target set" in error for error in _errors(source))
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            SIMULATION_PATH.read_text(encoding="utf-8").replace(
+                '"amount": str(request.amount),', '"amount": "0.0001",', 1
+            ),
+            "unexpected store assignment shape",
+        ),
+        (
+            SIMULATION_PATH.read_text(encoding="utf-8").replace(
+                "{REST_SIMULATION_PATH}", "/execute", 1
+            ),
+            "unexpected store assignment shape",
+        ),
+        (
+            SIMULATION_PATH.read_text(encoding="utf-8").replace(
+                "response = await client.post", "result = await client.post", 1
+            ),
+            "unexpected store assignment shape",
+        ),
+        (
+            SIMULATION_PATH.read_text(encoding="utf-8").replace(
+                "headers=headers,", "follow_redirects=False,", 1
+            ),
+            "unexpected client store shape",
+        ),
+    ],
+)
+def test_rejects_modified_transport_store_shapes(source: str, expected: str):
+    assert expected in _errors(source)
+
+
+def test_rejects_duplicate_allowed_init_state_assignment():
+    source = SIMULATION_PATH.read_text(encoding="utf-8").replace(
+        "        self._timeout_seconds = timeout_seconds\n",
+        "        self._timeout_seconds = timeout_seconds\n"
+        "        self._timeout_seconds = timeout_seconds\n",
+        1,
+    )
+
+    assert "unexpected simulation client state assignment" in _errors(source)

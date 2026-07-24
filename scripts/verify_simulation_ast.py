@@ -48,6 +48,109 @@ DYNAMIC_PRIMITIVES = {
     "exec",
 }
 DYNAMIC_NAME_LOADS = DYNAMIC_PRIMITIVES | {"__builtins__"}
+ALLOWED_PRIVATE_SELF_MEMBERS = {
+    "_attach_invocation",
+    "_failed",
+    "_http_response_evidence",
+    "_redact_api_key",
+    "_request_error",
+    "_response_error",
+    "_response_evidence",
+    "_settings",
+    "_simulate_transfer",
+    "_timeout_seconds",
+    "_transport",
+    "_wei_amount",
+}
+ALLOWED_INIT_STATE_ASSIGNMENTS = {
+    "_settings",
+    "_transport",
+    "_timeout_seconds",
+}
+EXPECTED_CALL_TARGETS = Counter(
+    {
+        "attr:attr:attr:name:self._settings.keeperhub_api_key.get_secret_value": 1,
+        "attr:attr:name:request.recipient.lower": 1,
+        "attr:attr:name:request.recipient.strip": 1,
+        "attr:call:attr:attr:attr:name:self._settings.keeperhub_api_key.get_secret_value.strip": 1,
+        "attr:call:attr:name:secret.get_secret_value.strip": 2,
+        "attr:call:name:str.rstrip": 1,
+        "attr:constant:str.join": 1,
+        "attr:name:REST_SIMULATION_PUBLIC_ENDPOINT.removeprefix": 1,
+        "attr:name:_ADDRESS.fullmatch": 3,
+        "attr:name:amount.as_tuple": 2,
+        "attr:name:amount.is_finite": 1,
+        "attr:name:client.post": 1,
+        "attr:name:configured_recipient.lower": 1,
+        "attr:name:configured_recipient.strip": 1,
+        "attr:name:gas.isdigit": 1,
+        "attr:name:httpx.AsyncClient": 1,
+        "attr:name:payload.get": 11,
+        "attr:name:re.compile": 1,
+        "attr:name:receipt.model_copy": 1,
+        "attr:name:response.json": 2,
+        "attr:name:secret.get_secret_value": 2,
+        "attr:name:self._attach_invocation": 7,
+        "attr:name:self._failed": 9,
+        "attr:name:self._http_response_evidence": 2,
+        "attr:name:self._redact_api_key": 3,
+        "attr:name:self._request_error": 1,
+        "attr:name:self._response_error": 1,
+        "attr:name:self._response_evidence": 2,
+        "attr:name:self._simulate_transfer": 1,
+        "attr:name:self._wei_amount": 1,
+        "attr:name:value.items": 1,
+        "attr:name:value.replace": 1,
+        "name:Decimal": 1,
+        "name:ExecutionReceipt": 2,
+        "name:bool": 1,
+        "name:deepcopy": 1,
+        "name:divmod": 1,
+        "name:int": 2,
+        "name:isinstance": 9,
+        "name:sanitize_payload": 2,
+        "name:str": 5,
+        "name:type": 2,
+    }
+)
+EXPECTED_STORE_ASSIGNMENTS = Counter(
+    {
+        (
+            "body",
+            "Dict(keys=[Constant(value='chainId'), Constant(value='recipientAddress'), "
+            "Constant(value='amount'), Constant(value='simulate')], "
+            "values=[Constant(value='11155111'), "
+            "Attribute(value=Name(id='request', ctx=Load()), attr='recipient', ctx=Load()), "
+            "Call(func=Name(id='str', ctx=Load()), "
+            "args=[Attribute(value=Name(id='request', ctx=Load()), attr='amount', ctx=Load())]), "
+            "Constant(value=True)])",
+        ): 1,
+        ("body", "Dict()"): 1,
+        (
+            "url",
+            "JoinedStr(values=[FormattedValue(value=Call(func=Attribute(value=Call("
+            "func=Name(id='str', ctx=Load()), args=[Attribute(value=Attribute(value=Name("
+            "id='self', ctx=Load()), attr='_settings', ctx=Load()), "
+            "attr='keeperhub_direct_api_url', ctx=Load())]), attr='rstrip', ctx=Load()), "
+            "args=[Constant(value='/')]), conversion=-1), "
+            "FormattedValue(value=Name(id='REST_SIMULATION_PATH', ctx=Load()), conversion=-1)])",
+        ): 1,
+        (
+            "response",
+            "Await(value=Call(func=Attribute(value=Name(id='client', ctx=Load()), "
+            "attr='post', ctx=Load()), args=[Name(id='url', ctx=Load())], "
+            "keywords=[keyword(arg='json', value=Name(id='body', ctx=Load()))]))",
+        ): 1,
+    }
+)
+EXPECTED_CLIENT_STORE_SHAPE = (
+    "Call(func=Attribute(value=Name(id='httpx', ctx=Load()), attr='AsyncClient', ctx=Load()), "
+    "keywords=[keyword(arg='transport', value=Attribute(value=Name(id='self', ctx=Load()), "
+    "attr='_transport', ctx=Load())), keyword(arg='timeout', "
+    "value=Attribute(value=Name(id='self', ctx=Load()), attr='_timeout_seconds', ctx=Load())), "
+    "keyword(arg='headers', value=Name(id='headers', ctx=Load()))])",
+    "Name(id='client', ctx=Store())",
+)
 
 
 def _alias_signature(aliases: Iterable[ast.alias]) -> tuple[tuple[str, str | None], ...]:
@@ -93,6 +196,54 @@ def _is_allowed_payload_get(node: ast.Attribute) -> bool:
     return node.attr == "get" and _is_name(node.value, "payload")
 
 
+def _expression_signature(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return f"name:{node.id}"
+    if isinstance(node, ast.Attribute):
+        return f"attr:{_expression_signature(node.value)}.{node.attr}"
+    if isinstance(node, ast.Call):
+        return f"call:{_call_target_signature(node.func)}"
+    if isinstance(node, ast.Constant):
+        return f"constant:{type(node.value).__name__}"
+    return type(node).__name__
+
+
+def _call_target_signature(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return f"name:{node.id}"
+    if isinstance(node, ast.Attribute):
+        return f"attr:{_expression_signature(node.value)}.{node.attr}"
+    return type(node).__name__
+
+
+def _indirect_assignment_target(node: ast.AST) -> bool:
+    if isinstance(node, (ast.Attribute, ast.Subscript)):
+        return True
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return any(_indirect_assignment_target(element) for element in node.elts)
+    return False
+
+
+def _is_allowed_init_state_assignment(
+    node: ast.AST, target: ast.AST, parents: dict[int, ast.AST]
+) -> bool:
+    if not (
+        isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(target, ast.Attribute)
+        and _is_name(target.value, "self")
+        and target.attr in ALLOWED_INIT_STATE_ASSIGNMENTS
+    ):
+        return False
+    function = parents.get(id(node))
+    return (
+        isinstance(function, ast.FunctionDef)
+        and function.name == "__init__"
+        and isinstance(parents.get(id(function)), ast.ClassDef)
+        and parents[id(function)].name == "KeeperHubSimulationClient"
+    )
+
+
 def _is_body_with_strict_simulation(node: ast.AST) -> bool:
     if not isinstance(node, ast.Assign) or len(node.targets) != 1:
         return False
@@ -120,6 +271,19 @@ def check_source(source: str) -> list[str]:
         errors.append("invalid import set")
 
     nodes = list(ast.walk(tree))
+    parents = {
+        id(child): parent
+        for parent in nodes
+        for child in ast.iter_child_nodes(parent)
+    }
+    call_targets = Counter(
+        _call_target_signature(node.func)
+        for node in nodes
+        if isinstance(node, ast.Call)
+    )
+    if call_targets != EXPECTED_CALL_TARGETS:
+        errors.append("call target set mismatch")
+
     async_withs = [node for node in nodes if isinstance(node, ast.AsyncWith)]
     if len(async_withs) != 1:
         errors.append("expected exactly one async with")
@@ -132,6 +296,11 @@ def check_source(source: str) -> list[str]:
             or not _is_name(with_node.items[0].optional_vars, "client")
         ):
             errors.append("async with must be httpx.AsyncClient(...) as client")
+        elif (
+            ast.dump(with_node.items[0].context_expr, include_attributes=False),
+            ast.dump(with_node.items[0].optional_vars, include_attributes=False),
+        ) != EXPECTED_CLIENT_STORE_SHAPE:
+            errors.append("unexpected client store shape")
 
     async_client_calls = [
         node
@@ -164,6 +333,11 @@ def check_source(source: str) -> list[str]:
                 errors.append(f"unapproved httpx member: {node.attr}")
             if node.attr in {"__dict__", "__class__", "__getattribute__"}:
                 errors.append(f"dynamic attribute reference: {node.attr}")
+            if node.attr.startswith("_") and not (
+                _is_name(node.value, "self")
+                and node.attr in ALLOWED_PRIVATE_SELF_MEMBERS
+            ):
+                errors.append(f"private attribute reference: {node.attr}")
             if node.attr in NETWORK_METHODS:
                 if node is allowed_post_attribute or _is_allowed_payload_get(node):
                     continue
@@ -188,9 +362,45 @@ def check_source(source: str) -> list[str]:
             ):
                 errors.append("dynamic primitive: operator.attrgetter")
 
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(
+                _indirect_assignment_target(target)
+                and not _is_allowed_init_state_assignment(node, target, parents)
+                for target in targets
+            ):
+                errors.append("attribute or subscript assignment is forbidden")
+        if isinstance(node, ast.Delete) and any(
+            _indirect_assignment_target(target) for target in node.targets
+        ):
+            errors.append("attribute or subscript assignment is forbidden")
+
     strict_bodies = [node for node in nodes if _is_body_with_strict_simulation(node)]
     if len(strict_bodies) != 1:
         errors.append("expected exactly one body with simulate=True")
+
+    store_assignments = Counter(
+        (target.id, ast.dump(node.value, include_attributes=False))
+        for node in nodes
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance((target := node.targets[0]), ast.Name)
+        and target.id in {"body", "url", "response"}
+    )
+    if store_assignments != EXPECTED_STORE_ASSIGNMENTS:
+        errors.append("unexpected store assignment shape")
+
+    init_state_assignments = Counter(
+        target.attr
+        for node in nodes
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if _is_allowed_init_state_assignment(node, target, parents)
+    )
+    if init_state_assignments != Counter(
+        {member: 1 for member in ALLOWED_INIT_STATE_ASSIGNMENTS}
+    ):
+        errors.append("unexpected simulation client state assignment")
 
     return sorted(set(errors))
 
