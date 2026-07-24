@@ -1,3 +1,5 @@
+import { useRef, type KeyboardEvent } from 'react'
+
 import type {
   AnalyzeResult,
   AuditEvent,
@@ -7,6 +9,7 @@ import type {
   Market,
   Portfolio,
 } from '../types'
+import { TransactionReceipt } from './TransactionReceipt'
 
 export type InspectorTab = 'context' | 'decision' | 'execution' | 'audit'
 
@@ -30,29 +33,81 @@ const tabs: { id: InspectorTab; label: string }[] = [
   { id: 'audit', label: 'Audit' },
 ]
 
+function evidenceLabel(row: ExecutionRecord) {
+  if (
+    row.transport === 'keeperhub_rest'
+    && row.tool_name === 'execute_transfer_simulation'
+  ) {
+    return 'KeeperHub REST simulation'
+  }
+  if (row.transport === 'mcp' && row.tool_name === 'execute_transfer') {
+    return 'KeeperHub MCP submission'
+  }
+  if (row.transport === 'mcp' && row.tool_name === 'get_direct_execution_status') {
+    return 'KeeperHub MCP status'
+  }
+  return 'Unknown execution evidence'
+}
+
 export function ContextInspector(props: ContextInspectorProps) {
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const relevantAnalysis = props.analysis && (
+    !props.selectedDecisionId || props.analysis.decision.id === props.selectedDecisionId
+  ) ? props.analysis : null
+  const relevantResult = props.result && (
+    !props.selectedDecisionId || props.result.decision.id === props.selectedDecisionId
+  ) ? props.result : null
+  const relevantReceipt = relevantResult?.execution_receipt ?? null
   const relevantExecutions = props.executions.filter(
     (row) => row.decision_id === props.selectedDecisionId,
   )
   const relevantEvents = props.events.filter(
     (event) => !props.selectedDecisionId || event.decision_id === props.selectedDecisionId,
   )
+  const activeTabId = `context-inspector-tab-${props.activeTab}`
+  const activePanelId = `context-inspector-panel-${props.activeTab}`
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    let nextIndex: number | undefined
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length
+    if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length
+    if (event.key === 'Home') nextIndex = 0
+    if (event.key === 'End') nextIndex = tabs.length - 1
+    if (nextIndex === undefined) return
+
+    event.preventDefault()
+    tabRefs.current[nextIndex]?.focus()
+    props.onTabChange(tabs[nextIndex].id)
+  }
+
   return (
     <section className="context-inspector">
       <div className="inspector-tabs" role="tablist" aria-label="Task inspector">
-        {tabs.map((tab) => (
+        {tabs.map((tab, index) => (
           <button
             key={tab.id}
+            id={`context-inspector-tab-${tab.id}`}
             type="button"
             role="tab"
             aria-selected={props.activeTab === tab.id}
+            aria-controls={`context-inspector-panel-${tab.id}`}
+            tabIndex={props.activeTab === tab.id ? 0 : -1}
+            ref={(element) => {
+              tabRefs.current[index] = element
+            }}
             onClick={() => props.onTabChange(tab.id)}
+            onKeyDown={(event) => handleTabKeyDown(event, index)}
           >
             {tab.label}
           </button>
         ))}
       </div>
-      <div className="inspector-content" role="tabpanel">
+      <div
+        className="inspector-content"
+        id={activePanelId}
+        role="tabpanel"
+        aria-labelledby={activeTabId}
+      >
         {props.activeTab === 'context' && (
           <dl className="detail-list">
             <div><dt>Available</dt><dd>{props.portfolio ? `${props.portfolio.available_balance} ${props.portfolio.base_asset}` : '—'}</dd></div>
@@ -64,31 +119,37 @@ export function ContextInspector(props: ContextInspectorProps) {
           </dl>
         )}
         {props.activeTab === 'decision' && (
-          props.analysis ? (
+          relevantAnalysis ? (
             <>
               <dl className="detail-list">
-                <div><dt>Decision ID</dt><dd className="mono">{props.analysis.decision.id}</dd></div>
-                <div><dt>Action</dt><dd>{props.analysis.decision.action}</dd></div>
-                <div><dt>Recipient</dt><dd className="mono break-all">{props.analysis.decision.target_address ?? 'None'}</dd></div>
-                <div><dt>Reason</dt><dd>{props.analysis.decision.reason}</dd></div>
+                <div><dt>Decision ID</dt><dd className="mono">{relevantAnalysis.decision.id}</dd></div>
+                <div><dt>Action</dt><dd>{relevantAnalysis.decision.action}</dd></div>
+                <div><dt>Recipient</dt><dd className="mono break-all">{relevantAnalysis.decision.target_address ?? 'None'}</dd></div>
+                <div><dt>Reason</dt><dd>{relevantAnalysis.decision.reason}</dd></div>
               </dl>
               <ul className="risk-list">
-                {props.analysis.risk_preview.checks.map((check) => (
+                {relevantAnalysis.risk_preview.checks.map((check) => (
                   <li key={check.name}><strong>{check.passed ? 'Pass' : 'Fail'}</strong><span>{check.name}</span><small>{check.detail}</small></li>
                 ))}
               </ul>
             </>
-          ) : <p className="empty">No analyzed decision</p>
+          ) : <p className="empty">{props.selectedDecisionId ? 'No decision evidence for selected task' : 'No analyzed decision'}</p>
         )}
         {props.activeTab === 'execution' && (
-          relevantExecutions.length ? relevantExecutions.map((row) => (
-            <article className="evidence-row" key={row.id}>
-              <strong>{row.transport === 'keeperhub_rest' ? 'KeeperHub REST simulation' : row.tool_name === 'execute_transfer' ? 'KeeperHub MCP submission' : 'KeeperHub MCP status'}</strong>
-              <span>{row.status}</span>
-              {row.gas_estimate && <small>Gas estimate: {row.gas_estimate}</small>}
-              {row.transaction_link && <a href={row.transaction_link} target="_blank" rel="noreferrer">Open Sepolia transaction</a>}
-            </article>
-          )) : <p className="empty">No execution evidence</p>
+          <>
+            {relevantExecutions.map((row) => (
+              <article className="evidence-row" key={row.id}>
+                <strong>{evidenceLabel(row)}</strong>
+                <span>{row.status}</span>
+                {row.gas_estimate && <small>Gas estimate: {row.gas_estimate}</small>}
+                {row.transaction_link && <a href={row.transaction_link} target="_blank" rel="noreferrer">Open Sepolia transaction</a>}
+              </article>
+            ))}
+            {relevantReceipt && <TransactionReceipt receipt={relevantReceipt} />}
+            {!relevantExecutions.length && !relevantReceipt && (
+              <p className="empty">No execution evidence</p>
+            )}
+          </>
         )}
         {props.activeTab === 'audit' && (
           relevantEvents.length ? <ol className="audit-list">{relevantEvents.map((event) => (

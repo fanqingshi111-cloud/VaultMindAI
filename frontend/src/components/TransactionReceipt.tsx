@@ -1,12 +1,16 @@
 import type { ExecutionReceipt } from '../types'
 
 export function TransactionReceipt({ receipt }: { receipt: ExecutionReceipt }) {
-  const unresolved = receipt.status === 'pending' || receipt.status === 'running'
+  const status = receipt.status === 'pending'
+    ? 'Status pending'
+    : receipt.status === 'running'
+      ? 'Status running'
+      : receipt.status
   return (
     <article className="transaction-receipt">
       <div>
         <small>Transaction receipt</small>
-        <strong>{unresolved ? 'Status pending' : receipt.status}</strong>
+        <strong>{status}</strong>
       </div>
       {receipt.execution_id && <code>{receipt.execution_id}</code>}
       {receipt.transaction_hash && <code className="break-all">{receipt.transaction_hash}</code>}
