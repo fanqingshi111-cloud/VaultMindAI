@@ -133,6 +133,14 @@ Live transport: KeeperHub MCP execute_transfer
 
 After approval only, set `KEEPERHUB_LIVE_ENABLED=true` locally, restart the backend, select **Analyze**, then **Live Execute**, inspect the full recipient in the modal, and select **Confirm live execution** once. The server performs a new REST dry-run before one MCP `execute_transfer` call and uses MCP for subsequent status checks. Any failure preserves sanitized evidence and stops the flow; it does not switch transports or retry the write.
 
+## Verified Sepolia transaction evidence
+
+- Network: Ethereum Sepolia (`11155111`)
+- UTC timestamp: `2026-07-24T11:57:24Z`
+- MCP tool name: `execute_transfer`
+- Transaction hash: `0x4c60c2d973518db16a50dc462ff1bd1185d66a2eb1a4003e87d5ceb25e6d618e`
+- Public explorer link: https://sepolia.etherscan.io/tx/0x4c60c2d973518db16a50dc462ff1bd1185d66a2eb1a4003e87d5ceb25e6d618e
+
 ## Shutdown and reset
 
 Immediately return `KEEPERHUB_LIVE_ENABLED` to `false` in the ignored local configuration and restart or stop the backend with `Ctrl+C`. Stop the frontend with `Ctrl+C` as well. Retain only public transaction facts and sanitized audit evidence for judging; never copy a credential into a public artifact.
