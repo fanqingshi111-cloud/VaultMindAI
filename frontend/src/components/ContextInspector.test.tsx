@@ -1,9 +1,10 @@
+import { useState } from 'react'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { AnalyzeResult, ExecuteResult, ExecutionRecord } from '../types'
-import type { ContextInspectorProps } from './ContextInspector'
+import type { ContextInspectorProps, InspectorTab } from './ContextInspector'
 import { ContextInspector } from './ContextInspector'
 
 const props = {
@@ -79,7 +80,74 @@ function execution(overrides: Partial<ExecutionRecord> = {}): ExecutionRecord {
   }
 }
 
+function ControlledInspector() {
+  const [activeTab, setActiveTab] = useState<InspectorTab>('context')
+  return (
+    <ContextInspector
+      {...props}
+      activeTab={activeTab}
+      onTabChange={setActiveTab}
+    />
+  )
+}
+
 describe('ContextInspector', () => {
+  it('keeps every controlled tab associated with a persistent panel', async () => {
+    const user = userEvent.setup()
+    render(<ControlledInspector />)
+    const tablist = screen.getByRole('tablist', { name: 'Task inspector' })
+    const tabButtons = within(tablist).getAllByRole('tab')
+
+    function expectActiveTab(label: string) {
+      const panels = screen.getAllByRole('tabpanel', { hidden: true })
+      const activeTab = within(tablist).getByRole('tab', { name: label })
+      const visiblePanels = screen.getAllByRole('tabpanel')
+
+      expect(panels.map((panel) => panel.id)).toEqual([
+        'inspector-panel-context',
+        'inspector-panel-decision',
+        'inspector-panel-execution',
+        'inspector-panel-audit',
+      ])
+      expect(visiblePanels).toHaveLength(1)
+      expect(activeTab).toHaveAttribute('aria-selected', 'true')
+      expect(activeTab).toHaveAttribute('tabindex', '0')
+      expect(visiblePanels[0]).toHaveAttribute('aria-labelledby', activeTab.id)
+
+      for (const tab of tabButtons) {
+        const panelId = tab.getAttribute('aria-controls')
+        const panel = panelId ? document.getElementById(panelId) : null
+        expect(panel).not.toBeNull()
+        expect(panel).toHaveAttribute('role', 'tabpanel')
+        expect(panel).toHaveAttribute('aria-labelledby', tab.id)
+        expect(tab).toHaveAttribute(
+          'tabindex',
+          tab === activeTab ? '0' : '-1',
+        )
+        expect(tab).toHaveAttribute(
+          'aria-selected',
+          tab === activeTab ? 'true' : 'false',
+        )
+        if (tab === activeTab) {
+          expect(panel).not.toHaveAttribute('hidden')
+        } else {
+          expect(panel).toHaveAttribute('hidden')
+        }
+      }
+    }
+
+    expectActiveTab('Context')
+
+    const auditTab = within(tablist).getByRole('tab', { name: 'Audit' })
+    await user.click(auditTab)
+    expectActiveTab('Audit')
+
+    auditTab.focus()
+    await user.keyboard('{ArrowLeft}')
+    expectActiveTab('Execution')
+    expect(within(tablist).getByRole('tab', { name: 'Execution' })).toHaveFocus()
+  })
+
   it('associates accessible tabs with their panel and requests click changes', async () => {
     const onTabChange = vi.fn()
     render(<ContextInspector {...props} onTabChange={onTabChange} />)
