@@ -2041,7 +2041,7 @@ From repository root:
 Set-Location backend
 python -m pytest -p no:cacheprovider
 Set-Location ..
-python scripts/verify_simulation_ast.py
+python scripts/verify_simulation_ast.py backend/app/services/simulation.py
 powershell -ExecutionPolicy Bypass -File scripts/verify_no_direct_broadcast.ps1
 git diff --check
 ```
