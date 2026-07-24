@@ -282,6 +282,44 @@ async def test_resolve_live_sender_approves_one_non_safe_wallet_integration():
 
 
 @pytest.mark.asyncio
+async def test_resolve_live_sender_accepts_bare_list_from_text_content():
+    fake = FakeSessionFactory(
+        tools=required_tools(),
+        results_by_name={
+            "list_integrations": [
+                {
+                    "structuredContent": None,
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": json.dumps(
+                                [{"id": "int_wallet", "type": "web3"}]
+                            ),
+                        }
+                    ],
+                    "isError": False,
+                }
+            ],
+            "get_wallet_integration": [
+                integration_result({"walletAddress": SENDER, "type": "web3"})
+            ],
+        },
+    )
+    adapter = await ready_adapter(fake)
+
+    evidence = await adapter.resolve_live_sender()
+
+    assert fake.fake_session.calls[-2:] == [
+        ("list_integrations", {}),
+        ("get_wallet_integration", {"integrationId": "int_wallet"}),
+    ]
+    assert evidence.address == SENDER
+    assert evidence.integration_type == "web3"
+    assert evidence.safe_sender is False
+    assert evidence.approved is True
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("integrations", "expected_error"),
     [

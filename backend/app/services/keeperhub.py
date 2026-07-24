@@ -267,8 +267,17 @@ class KeeperHubAdapter:
                 integrations_result = await session.call_tool("list_integrations", {})
                 if bool(self._value(integrations_result, "isError", False)):
                     return SenderEvidence(error="KeeperHub integrations lookup failed")
-                integrations_payload, _ = self._payload_and_text(integrations_result)
+                integrations_payload, integrations_text = self._payload_and_text(
+                    integrations_result
+                )
                 integrations = integrations_payload.get("integrations")
+                if not isinstance(integrations, list) and integrations_text:
+                    try:
+                        bare_integrations = json.loads(integrations_text)
+                    except json.JSONDecodeError:
+                        bare_integrations = None
+                    if isinstance(bare_integrations, list):
+                        integrations = bare_integrations
                 if not isinstance(integrations, list):
                     return SenderEvidence(error="KeeperHub integrations response is invalid")
                 candidates = [
