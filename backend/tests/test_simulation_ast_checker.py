@@ -111,19 +111,19 @@ def test_rejects_removed_legitimate_call():
             SIMULATION_PATH.read_text(encoding="utf-8").replace(
                 '"amount": str(request.amount),', '"amount": "0.0001",', 1
             ),
-            "unexpected store assignment shape",
+            "unapproved protected-name store",
         ),
         (
             SIMULATION_PATH.read_text(encoding="utf-8").replace(
                 "{REST_SIMULATION_PATH}", "/execute", 1
             ),
-            "unexpected store assignment shape",
+            "unapproved protected-name store",
         ),
         (
             SIMULATION_PATH.read_text(encoding="utf-8").replace(
                 "response = await client.post", "result = await client.post", 1
             ),
-            "unexpected store assignment shape",
+            "unapproved protected-name store",
         ),
         (
             SIMULATION_PATH.read_text(encoding="utf-8").replace(
@@ -146,3 +146,26 @@ def test_rejects_duplicate_allowed_init_state_assignment():
     )
 
     assert "unexpected simulation client state assignment" in _errors(source)
+
+
+def test_rejects_augassign_rebinding_simulation_body():
+    source = SIMULATION_PATH.read_text(encoding="utf-8").replace(
+        "                response = await client.post(\n",
+        "                body |= {\"simulate\": False}\n"
+        "                response = await client.post(\n",
+        1,
+    )
+
+    assert "unapproved protected-name store" in _errors(source)
+
+
+def test_rejects_for_target_rebinding_response():
+    source = SIMULATION_PATH.read_text(encoding="utf-8") + "\nfor response in ():\n    pass\n"
+
+    assert "unapproved protected-name store" in _errors(source)
+
+
+def test_rejects_named_expression_globally():
+    source = SIMULATION_PATH.read_text(encoding="utf-8") + "\nif (safe := True):\n    pass\n"
+
+    assert "forbidden assignment form" in _errors(source)

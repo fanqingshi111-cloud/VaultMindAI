@@ -151,6 +151,32 @@ EXPECTED_CLIENT_STORE_SHAPE = (
     "keyword(arg='headers', value=Name(id='headers', ctx=Load()))])",
     "Name(id='client', ctx=Store())",
 )
+PROTECTED_STORE_NAMES = {"body", "url", "response", "client"}
+EXPECTED_PROTECTED_NAME_STORES = Counter(
+    {
+        (
+            name,
+            f"Assign(targets=[Name(id='{name}', ctx=Store())], value={value})",
+        ): count
+        for (name, value), count in EXPECTED_STORE_ASSIGNMENTS.items()
+    }
+)
+EXPECTED_PROTECTED_NAME_STORES.update(
+    {
+        (
+            "body",
+            "AnnAssign(target=Name(id='body', ctx=Store()), "
+            "annotation=Name(id='Any', ctx=Load()), "
+            "value=Call(func=Attribute(value=Name(id='response', ctx=Load()), "
+            "attr='json', ctx=Load())), simple=1)",
+        ): 1,
+        (
+            "client",
+            f"withitem(context_expr={EXPECTED_CLIENT_STORE_SHAPE[0]}, "
+            "optional_vars=Name(id='client', ctx=Store()))",
+        ): 1,
+    }
+)
 
 
 def _alias_signature(aliases: Iterable[ast.alias]) -> tuple[tuple[str, str | None], ...]:
@@ -322,6 +348,8 @@ def check_source(source: str) -> list[str]:
     )
 
     for node in nodes:
+        if isinstance(node, (ast.AugAssign, ast.NamedExpr)):
+            errors.append("forbidden assignment form")
         if (
             isinstance(node, ast.Name)
             and isinstance(node.ctx, ast.Load)
@@ -379,16 +407,15 @@ def check_source(source: str) -> list[str]:
     if len(strict_bodies) != 1:
         errors.append("expected exactly one body with simulate=True")
 
-    store_assignments = Counter(
-        (target.id, ast.dump(node.value, include_attributes=False))
+    protected_name_stores = Counter(
+        (node.id, ast.dump(parents[id(node)], include_attributes=False))
         for node in nodes
-        if isinstance(node, ast.Assign)
-        and len(node.targets) == 1
-        and isinstance((target := node.targets[0]), ast.Name)
-        and target.id in {"body", "url", "response"}
+        if isinstance(node, ast.Name)
+        and isinstance(node.ctx, ast.Store)
+        and node.id in PROTECTED_STORE_NAMES
     )
-    if store_assignments != EXPECTED_STORE_ASSIGNMENTS:
-        errors.append("unexpected store assignment shape")
+    if protected_name_stores != EXPECTED_PROTECTED_NAME_STORES:
+        errors.append("unapproved protected-name store")
 
     init_state_assignments = Counter(
         target.attr
