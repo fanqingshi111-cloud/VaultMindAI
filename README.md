@@ -44,6 +44,17 @@ Set the required values locally in `backend\.env`: `KEEPERHUB_API_KEY`, `DEMO_RE
 
 ## Install, test, and start
 
+### Windows one-click launcher
+
+After `backend\.env` has been configured, double-click `启动 VaultMind.cmd` in
+the repository root. It starts the backend and frontend, forces live execution
+off for that launcher session, and opens `http://127.0.0.1:5173/`.
+
+Double-click `停止 VaultMind.cmd` when finished. The stop command only terminates
+processes recorded by the launcher; it does not stop unrelated services that
+were already using the VaultMind ports. Logs and PID state are stored under the
+ignored `.vaultmind-runtime\` directory.
+
 Run automated checks before a demo:
 
 ```powershell

@@ -1,5 +1,6 @@
 .worktrees/
 .superpowers/
+.vaultmind-runtime/
 .env
 .venv/
 __pycache__/
