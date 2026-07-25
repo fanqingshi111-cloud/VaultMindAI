@@ -132,6 +132,16 @@ function fakeApi(overrides: Record<string, unknown> = {}) {
 }
 
 describe('VaultMind operator workflow', () => {
+  it('exposes the fixed semantic regions and English-only controls', async () => {
+    render(<App api={fakeApi() as never} />)
+    expect(await screen.findByRole('navigation', { name: 'VaultMind tasks' })).toBeVisible()
+    expect(document.querySelector('.app-workspace')).not.toBeNull()
+    expect(document.querySelector('.app-inspector')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'New Task' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Settings' })).toBeVisible()
+    expect(screen.queryByText('操作')).not.toBeInTheDocument()
+  })
+
   it('renders the three-column operator workspace', async () => {
     render(<App api={fakeApi() as never} />)
     expect(await screen.findByRole('navigation', { name: 'VaultMind tasks' })).toBeVisible()
