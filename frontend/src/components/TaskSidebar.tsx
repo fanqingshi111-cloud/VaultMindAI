@@ -7,6 +7,7 @@ interface TaskSidebarProps {
   tasks: WorkspaceTask[]
   activeDecisionId?: string
   currentTitle: string
+  newTaskDisabled: boolean
   onNewTask(): void
   onSelectTask(decisionId: string): void
   onOpenSettings(): void
@@ -17,6 +18,7 @@ export function TaskSidebar({
   tasks,
   activeDecisionId,
   currentTitle,
+  newTaskDisabled,
   onNewTask,
   onSelectTask,
   onOpenSettings,
@@ -24,7 +26,14 @@ export function TaskSidebar({
   return (
     <nav className="task-sidebar" aria-label="VaultMind tasks">
       <div className="brand"><span className="brand-mark">V</span><strong>VaultMind</strong></div>
-      <button className="new-task" type="button" onClick={onNewTask}><Icon name="plus" />New Task</button>
+      <button
+        className="new-task"
+        type="button"
+        disabled={newTaskDisabled}
+        onClick={onNewTask}
+      >
+        <Icon name="plus" />New Task
+      </button>
       <p className="nav-label">Current</p>
       <div className="current-task" aria-current="page">{currentTitle || 'Untitled task'}</div>
       <p className="nav-label">Recent executions</p>

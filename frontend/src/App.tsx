@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { apiClient } from './api'
 import { AgentActivity } from './components/AgentActivity'
@@ -25,6 +25,8 @@ interface Props {
   api?: VaultMindApi
 }
 
+const UNKNOWN_LIVE_STATUS_MESSAGE = 'Execution status unknown. Check Audit before retrying.'
+
 export default function App({ api = apiClient }: Props) {
   const [health, setHealth] = useState<Health | null>(null)
   const [portfolio, setPortfolio] = useState<Portfolio | null>(null)
@@ -41,6 +43,7 @@ export default function App({ api = apiClient }: Props) {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [liveStatusUnknown, setLiveStatusUnknown] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const requestGeneration = useRef(0)
 
   useEffect(() => {
     let active = true
@@ -112,29 +115,36 @@ export default function App({ api = apiClient }: Props) {
   }, [analysis, health, liveStatusUnknown, matchingSimulation, selectedDecisionMatchesAnalysis])
 
   function resetTask() {
+    if (pending === 'live') return
+    requestGeneration.current += 1
     setAnalysis(null)
     setResult(null)
     setSelectedDecisionId(undefined)
     setReviewing(false)
     setLiveStatusUnknown(false)
     setError(null)
+    setPending(null)
     setObjective('Preserve capital and validate a small Sepolia ETH transfer')
     setActiveInspectorTab('context')
   }
 
-  async function refreshEvidence() {
+  async function refreshEvidence(generation: number) {
     const [executionResult, auditResult] = await Promise.allSettled([
       api.executions(),
       api.audit(),
     ])
+    if (generation !== requestGeneration.current) return false
     if (executionResult.status === 'fulfilled') setExecutions(executionResult.value)
     if (auditResult.status === 'fulfilled') setEvents(auditResult.value)
     if (executionResult.status === 'rejected' || auditResult.status === 'rejected') {
       setError('Evidence refresh incomplete. Previously loaded evidence is preserved.')
     }
+    return true
   }
 
   async function runAnalyze() {
+    const generation = requestGeneration.current + 1
+    requestGeneration.current = generation
     setSelectedDecisionId(undefined)
     setResult(null)
     setReviewing(false)
@@ -146,17 +156,21 @@ export default function App({ api = apiClient }: Props) {
         risk_profile: portfolio?.risk_profile ?? 'MEDIUM',
         objective,
       })
+      if (generation !== requestGeneration.current) return
       setAnalysis(nextAnalysis)
       setSelectedDecisionId(nextAnalysis.decision.id)
       setActiveInspectorTab('decision')
     } catch (caught) {
+      if (generation !== requestGeneration.current) return
       setError(caught instanceof Error ? caught.message : 'Analysis failed')
     } finally {
-      setPending(null)
+      if (generation === requestGeneration.current) setPending(null)
     }
   }
 
   async function runSimulation() {
+    const generation = requestGeneration.current + 1
+    requestGeneration.current = generation
     setPending('simulate')
     setError(null)
     try {
@@ -165,18 +179,20 @@ export default function App({ api = apiClient }: Props) {
         confirm_live_execution: false,
         ...(analysis ? { confirmed_decision_id: analysis.decision.id } : {}),
       })
+      if (generation !== requestGeneration.current) return
       setResult(nextResult)
       setAnalysis({
         decision: nextResult.decision,
         risk_preview: nextResult.risk_evaluation,
       })
       setSelectedDecisionId(nextResult.decision.id)
-      await refreshEvidence()
+      if (!await refreshEvidence(generation)) return
       setActiveInspectorTab('execution')
     } catch (caught) {
+      if (generation !== requestGeneration.current) return
       setError(caught instanceof Error ? caught.message : 'Simulation failed')
     } finally {
-      setPending(null)
+      if (generation === requestGeneration.current) setPending(null)
     }
   }
 
@@ -189,6 +205,8 @@ export default function App({ api = apiClient }: Props) {
       || matchingSimulation?.decision_id !== decisionId
       || liveBlockReason !== null
     ) return
+    const generation = requestGeneration.current + 1
+    requestGeneration.current = generation
     setPending('live')
     setError(null)
     setLiveStatusUnknown(false)
@@ -198,22 +216,25 @@ export default function App({ api = apiClient }: Props) {
         confirm_live_execution: true,
         confirmed_decision_id: decisionId,
       })
+      if (generation !== requestGeneration.current) return
       setResult(nextResult)
       setAnalysis({
         decision: nextResult.decision,
         risk_preview: nextResult.risk_evaluation,
       })
-      await refreshEvidence()
+      if (!await refreshEvidence(generation)) return
       setReviewing(false)
       setActiveInspectorTab('execution')
     } catch {
+      if (generation !== requestGeneration.current) return
       setLiveStatusUnknown(true)
       setReviewing(false)
-      setError('Execution status unknown. Check Audit before retrying.')
-      await refreshEvidence()
+      setError(UNKNOWN_LIVE_STATUS_MESSAGE)
+      if (!await refreshEvidence(generation)) return
+      setError(UNKNOWN_LIVE_STATUS_MESSAGE)
       setActiveInspectorTab('audit')
     } finally {
-      setPending(null)
+      if (generation === requestGeneration.current) setPending(null)
     }
   }
 
@@ -226,6 +247,7 @@ export default function App({ api = apiClient }: Props) {
             tasks={tasks}
             activeDecisionId={activeDecisionId}
             currentTitle={objective.trim() || 'Untitled task'}
+            newTaskDisabled={pending === 'live'}
             onNewTask={resetTask}
             onSelectTask={(decisionId) => {
               setReviewing(false)

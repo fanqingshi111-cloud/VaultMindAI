@@ -35,6 +35,7 @@ describe('TaskSidebar', () => {
         }]}
         activeDecisionId="decision-1"
         currentTitle="Preserve capital"
+        newTaskDisabled={false}
         onNewTask={vi.fn()}
         onSelectTask={onSelectTask}
         onOpenSettings={vi.fn()}
@@ -46,5 +47,25 @@ describe('TaskSidebar', () => {
     expect(screen.getByText('MCP ready')).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: /Transfer · decision/ }))
     expect(onSelectTask).toHaveBeenCalledWith('decision-1')
+  })
+
+  it('disables New Task during safety-critical live status resolution', async () => {
+    const onNewTask = vi.fn()
+    render(
+      <TaskSidebar
+        health={health}
+        tasks={[]}
+        currentTitle="Preserve capital"
+        newTaskDisabled
+        onNewTask={onNewTask}
+        onSelectTask={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    )
+
+    const newTask = screen.getByRole('button', { name: 'New Task' })
+    expect(newTask).toBeDisabled()
+    await userEvent.click(newTask)
+    expect(onNewTask).not.toHaveBeenCalled()
   })
 })

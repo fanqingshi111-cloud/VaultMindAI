@@ -1,9 +1,13 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
 import App from './App'
-import { REST_SIMULATION_ENDPOINT, type ExecutionRecord } from './types'
+import {
+  REST_SIMULATION_ENDPOINT,
+  type ExecuteResult,
+  type ExecutionRecord,
+} from './types'
 
 const RECIPIENT = '0x1111111111111111111111111111111111111111'
 
@@ -41,6 +45,16 @@ const completedMcpRecord: ExecutionRecord = {
   error: null,
   retryable: false,
   created_at: '2026-07-24T12:01:00Z',
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise
+    reject = rejectPromise
+  })
+  return { promise, resolve, reject }
 }
 
 function readyLiveHealth() {
@@ -184,6 +198,87 @@ describe('VaultMind operator workflow', () => {
     expect(api.execute).not.toHaveBeenCalled()
   })
 
+  it('ignores an analyze response after New Task invalidates the request', async () => {
+    const analyzed = await fakeApi().analyze()
+    const analyzeRequest = deferred<typeof analyzed>()
+    const api = fakeApi({
+      analyze: vi.fn().mockReturnValue(analyzeRequest.promise),
+    })
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+    await userEvent.click(screen.getByRole('button', { name: 'New Task' }))
+    await act(async () => {
+      analyzeRequest.resolve(analyzed)
+      await analyzeRequest.promise
+    })
+
+    expect(screen.queryByText('Risk passed')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Analyze' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Review & Execute' })).not.toBeInTheDocument()
+  })
+
+  it('ignores a simulation response after New Task invalidates the request', async () => {
+    const analyzed = await fakeApi().analyze()
+    const simulationResult = {
+      outcome: 'simulated_only',
+      decision: analyzed.decision,
+      risk_evaluation: analyzed.risk_preview,
+      execution_receipt: null,
+    } satisfies ExecuteResult
+    const simulationRequest = deferred<ExecuteResult>()
+    const api = fakeApi({
+      execute: vi.fn().mockReturnValue(simulationRequest.promise),
+      executions: vi.fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValue([simulationRecord]),
+    })
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Run Simulation' }))
+    await userEvent.click(screen.getByRole('button', { name: 'New Task' }))
+    await act(async () => {
+      simulationRequest.resolve(simulationResult)
+      await simulationRequest.promise
+    })
+
+    expect(screen.queryByText('Risk passed')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Analyze' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Review & Execute' })).not.toBeInTheDocument()
+  })
+
+  it('ignores a simulation evidence refresh after New Task invalidates the request', async () => {
+    const analyzed = await fakeApi().analyze()
+    const evidenceRefresh = deferred<ExecutionRecord[]>()
+    const api = fakeApi({
+      execute: vi.fn().mockResolvedValue({
+        outcome: 'simulated_only',
+        decision: analyzed.decision,
+        risk_evaluation: analyzed.risk_preview,
+        execution_receipt: null,
+      }),
+      executions: vi.fn()
+        .mockResolvedValueOnce([])
+        .mockReturnValueOnce(evidenceRefresh.promise),
+    })
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Run Simulation' }))
+    await waitFor(() => expect(api.executions).toHaveBeenCalledTimes(2))
+    await userEvent.click(screen.getByRole('button', { name: 'New Task' }))
+    await act(async () => {
+      evidenceRefresh.resolve([simulationRecord])
+      await evidenceRefresh.promise
+    })
+
+    expect(screen.queryByText('Transfer · decision')).not.toBeInTheDocument()
+    expect(screen.queryByText('Risk passed')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Analyze' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Review & Execute' })).not.toBeInTheDocument()
+  })
+
   it('binds live confirmation to the displayed decision and matching simulation', async () => {
     const api = fakeApi({
       health: vi.fn().mockResolvedValue(readyLiveHealth()),
@@ -288,6 +383,7 @@ describe('VaultMind operator workflow', () => {
     const execute = screen.getByRole('button', { name: 'Execute via KeeperHub MCP' })
     await userEvent.click(execute)
     expect(screen.getByRole('button', { name: 'Submitting…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'New Task' })).toBeDisabled()
     expect(api.execute).toHaveBeenCalledTimes(2)
   })
 
@@ -314,5 +410,124 @@ describe('VaultMind operator workflow', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Execute via KeeperHub MCP' }))
     expect(await screen.findByText('Execution status unknown. Check Audit before retrying.')).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Review & Execute' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the unknown live status warning when the evidence refresh also fails', async () => {
+    const api = fakeApi({
+      health: vi.fn().mockResolvedValue(readyLiveHealth()),
+      execute: vi.fn()
+        .mockResolvedValueOnce({
+          outcome: 'simulated_only',
+          decision: (await fakeApi().analyze()).decision,
+          risk_evaluation: (await fakeApi().analyze()).risk_preview,
+          execution_receipt: null,
+        })
+        .mockRejectedValueOnce(new Error('Connection interrupted')),
+      executions: vi.fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([simulationRecord])
+        .mockRejectedValueOnce(new Error('Execution refresh unavailable')),
+      audit: vi.fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockRejectedValueOnce(new Error('Audit refresh unavailable')),
+    })
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Run Simulation' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Review & Execute' }))
+    await userEvent.click(screen.getByRole('checkbox'))
+    await userEvent.click(screen.getByRole('button', { name: 'Execute via KeeperHub MCP' }))
+    await waitFor(() => expect(api.audit).toHaveBeenCalledTimes(3))
+
+    expect(screen.getByText('Execution status unknown. Check Audit before retrying.')).toBeVisible()
+    expect(screen.queryByText('Evidence refresh incomplete. Previously loaded evidence is preserved.')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Review & Execute' })).not.toBeInTheDocument()
+  })
+
+  it('shows the backend live-disabled reason and blocks acknowledged execution', async () => {
+    const api = fakeApi({
+      health: vi.fn().mockResolvedValue({
+        ...readyLiveHealth(),
+        live_enabled: false,
+      }),
+      executions: vi.fn().mockResolvedValue([simulationRecord]),
+    })
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Review & Execute' }))
+    await userEvent.click(screen.getByRole('checkbox'))
+
+    expect(screen.getByText('Live execution is disabled by backend configuration.')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Execute via KeeperHub MCP' })).toBeDisabled()
+    expect(api.execute).not.toHaveBeenCalled()
+  })
+
+  it('shows the backend MCP-unready reason and blocks acknowledged execution', async () => {
+    const ready = readyLiveHealth()
+    const api = fakeApi({
+      health: vi.fn().mockResolvedValue({
+        ...ready,
+        mcp: {
+          ...ready.mcp,
+          ready: false,
+          missing_tools: ['execute_transfer'],
+        },
+      }),
+      executions: vi.fn().mockResolvedValue([simulationRecord]),
+    })
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Review & Execute' }))
+    await userEvent.click(screen.getByRole('checkbox'))
+
+    expect(screen.getByText('KeeperHub MCP is not ready.')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Execute via KeeperHub MCP' })).toBeDisabled()
+    expect(api.execute).not.toHaveBeenCalled()
+  })
+
+  it('shows the missing-recipient reason and blocks acknowledged execution', async () => {
+    const analyzed = await fakeApi().analyze()
+    const api = fakeApi({
+      health: vi.fn().mockResolvedValue(readyLiveHealth()),
+      analyze: vi.fn().mockResolvedValue({
+        ...analyzed,
+        decision: {
+          ...analyzed.decision,
+          target_address: null,
+        },
+      }),
+      executions: vi.fn().mockResolvedValue([simulationRecord]),
+    })
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Review & Execute' }))
+    await userEvent.click(screen.getByRole('checkbox'))
+
+    expect(screen.getByText('The decision has no recipient address.')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Execute via KeeperHub MCP' })).toBeDisabled()
+    expect(api.execute).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['transport', { ...simulationRecord, transport: 'mcp' }],
+    ['tool', { ...simulationRecord, tool_name: 'execute_transfer' }],
+    ['status', { ...simulationRecord, status: 'completed' }],
+  ])('does not enable review for simulation evidence with the wrong %s', async (_field, invalidRecord) => {
+    const api = fakeApi({
+      health: vi.fn().mockResolvedValue(readyLiveHealth()),
+      executions: vi.fn().mockResolvedValue([invalidRecord]),
+    })
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+
+    expect(screen.getByRole('button', { name: 'Run Simulation' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Review & Execute' })).not.toBeInTheDocument()
+    expect(api.execute).not.toHaveBeenCalled()
   })
 })
