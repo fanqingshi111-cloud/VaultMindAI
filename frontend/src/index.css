@@ -99,6 +99,11 @@ a:hover { color: var(--blue-strong); }
 
 .dialog-backdrop { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 24px; background: rgba(0, 0, 0, .72); backdrop-filter: blur(12px); }
 .execution-review, .system-panel { width: min(620px, 100%); max-height: calc(100vh - 48px); overflow: auto; padding: 24px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: 0 28px 90px rgba(0, 0, 0, .45); }
+.panel-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; }
+.panel-title-row h2 { margin: 8px 0 20px; }
+.icon-button { display: grid; flex: 0 0 auto; width: 36px; height: 36px; place-items: center; border: 1px solid var(--border); border-radius: 50%; color: var(--text); background: var(--surface); cursor: pointer; transition: color .15s ease, background .15s ease, border-color .15s ease; }
+.icon-button:hover { border-color: #424956; color: #fff; background: #242832; }
+.icon-button:active { background: #2d323d; }
 .acknowledgement { display: flex; gap: 10px; margin: 20px 0; color: var(--muted); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .dialog-actions button { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 14px; background: var(--surface); }
