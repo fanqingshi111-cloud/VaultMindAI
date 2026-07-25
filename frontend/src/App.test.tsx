@@ -422,6 +422,52 @@ describe('VaultMind operator workflow', () => {
     expect(screen.queryByRole('button', { name: 'Review & Execute' })).not.toBeInTheDocument()
   })
 
+  it('treats an explicit unknown MCP receipt as non-retryable', async () => {
+    const analyzed = await fakeApi().analyze()
+    const api = fakeApi({
+      health: vi.fn().mockResolvedValue(readyLiveHealth()),
+      execute: vi.fn()
+        .mockResolvedValueOnce({
+          outcome: 'simulated_only',
+          decision: analyzed.decision,
+          risk_evaluation: analyzed.risk_preview,
+          execution_receipt: null,
+        })
+        .mockResolvedValueOnce({
+          outcome: 'unknown',
+          decision: analyzed.decision,
+          risk_evaluation: analyzed.risk_preview,
+          execution_receipt: {
+            execution_id: null,
+            status: 'unknown',
+            transaction_hash: null,
+            transaction_link: null,
+            gas_used_wei: null,
+            gas_estimate: null,
+            sender_address: null,
+            error: 'The transaction may have been broadcast; do not retry.',
+            retryable: false,
+            raw: {},
+          },
+        }),
+      executions: vi.fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValue([simulationRecord]),
+    })
+    render(<App api={api as never} />)
+
+    expect(await screen.findByText('Sepolia live demo mode is enabled. Test ETH can move through KeeperHub MCP.')).toBeVisible()
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Run Simulation' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Review & Execute' }))
+    await userEvent.click(screen.getByRole('checkbox'))
+    await userEvent.click(screen.getByRole('button', { name: 'Execute via KeeperHub MCP' }))
+
+    expect(await screen.findByText('Execution status unknown. Check Audit before retrying.')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Review & Execute' })).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Audit' })).toHaveAttribute('aria-selected', 'true')
+  })
+
   it('keeps the unknown live status warning when the evidence refresh also fails', async () => {
     const api = fakeApi({
       health: vi.fn().mockResolvedValue(readyLiveHealth()),

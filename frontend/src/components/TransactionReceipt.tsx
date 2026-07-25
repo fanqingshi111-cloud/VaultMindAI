@@ -5,7 +5,9 @@ export function TransactionReceipt({ receipt }: { receipt: ExecutionReceipt }) {
     ? 'Status pending'
     : receipt.status === 'running'
       ? 'Status running'
-      : receipt.status
+      : receipt.status === 'unknown'
+        ? 'Status unknown - do not retry'
+        : receipt.status
   return (
     <article className="transaction-receipt">
       <div>

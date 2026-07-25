@@ -57,7 +57,6 @@ class TreasuryOrchestrator:
         self._sleep = sleep
         self._clock = clock or time.monotonic
         self._live_locks: dict[str, asyncio.Lock] = {}
-        self._submitted_decision_ids: set[str] = set()
 
     async def analyze(self, request: AnalyzeRequest) -> AnalyzeResponse:
         portfolio = self._portfolio.get_state(request.risk_profile)
@@ -277,15 +276,20 @@ class TreasuryOrchestrator:
     ) -> ExecutionReceipt:
         lock = self._live_locks.setdefault(decision.id, asyncio.Lock())
         async with lock:
-            if decision.id in self._submitted_decision_ids:
+            if not self._audit.claim_live_submission(decision.id, request.idempotency_key):
                 self._record_event(
                     "KEEPERHUB_LIVE_DUPLICATE_BLOCKED",
                     "A live submission for this decision already exists.",
                     decision_id=decision.id,
                 )
-                return simulation
-            # Mark before the MCP write: an uncertain write must never be retried automatically.
-            self._submitted_decision_ids.add(decision.id)
+                return ExecutionReceipt(
+                    status="unknown",
+                    error=(
+                        "Live submission already claimed for this decision. "
+                        "Check Audit and Sepolia before creating a new decision."
+                    ),
+                    retryable=False,
+                )
             receipt = await self._keeperhub.execute(request)
             self._record_execution(
                 receipt,
@@ -295,8 +299,16 @@ class TreasuryOrchestrator:
                 tool_schema=transfer_schema,
             )
             self._record_event(
-                "KEEPERHUB_EXECUTION_SUBMITTED",
-                "KeeperHub live execution was submitted.",
+                (
+                    "KEEPERHUB_SUBMISSION_OUTCOME_UNKNOWN"
+                    if receipt.status == "unknown"
+                    else "KEEPERHUB_EXECUTION_SUBMITTED"
+                ),
+                (
+                    "KeeperHub submission may have been broadcast; the response is unknown."
+                    if receipt.status == "unknown"
+                    else "KeeperHub live execution was submitted."
+                ),
                 decision_id=decision.id,
             )
             return receipt

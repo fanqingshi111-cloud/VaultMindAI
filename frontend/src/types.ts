@@ -77,7 +77,7 @@ export interface AnalyzeResult {
 
 export interface ExecutionReceipt {
   execution_id: string | null
-  status: 'simulated' | 'pending' | 'running' | 'completed' | 'failed'
+  status: 'simulated' | 'pending' | 'running' | 'completed' | 'failed' | 'unknown'
   transaction_hash: string | null
   transaction_link: string | null
   gas_used_wei: string | null
@@ -94,7 +94,7 @@ export interface ExecutionReceipt {
 }
 
 export interface ExecuteResult {
-  outcome: 'blocked' | 'held' | 'simulated_only' | 'pending' | 'running' | 'completed' | 'failed'
+  outcome: 'blocked' | 'held' | 'simulated_only' | 'pending' | 'running' | 'completed' | 'failed' | 'unknown'
   decision: Decision
   risk_evaluation: RiskEvaluation
   execution_receipt: ExecutionReceipt | null

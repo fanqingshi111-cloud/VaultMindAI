@@ -245,7 +245,14 @@ class KeeperHubAdapter:
             )
         except Exception:
             return self._attach_invocation(
-                self._failed_receipt("KeeperHub transfer request failed", retryable=True),
+                ExecutionReceipt(
+                    status="unknown",
+                    error=(
+                        "KeeperHub submission response was interrupted. "
+                        "The transaction may have been broadcast; do not retry."
+                    ),
+                    retryable=False,
+                ),
                 "execute_transfer",
                 arguments,
             )
@@ -390,10 +397,12 @@ class KeeperHubAdapter:
 
         status_value = payload.get("status", payload.get("result", "pending"))
         status = str(status_value).lower()
-        allowed_statuses = {"simulated", "pending", "running", "completed", "failed"}
+        allowed_statuses = {
+            "simulated", "pending", "running", "completed", "failed", "unknown"
+        }
         if status not in allowed_statuses:
             status = "failed" if error else "pending"
-        if error:
+        if error and status != "unknown":
             status = "failed"
         return ExecutionReceipt(
             execution_id=payload.get("executionId", payload.get("execution_id")),

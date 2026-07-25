@@ -77,7 +77,7 @@ class ExecutionRequest(ContractModel):
 
 class ExecutionReceipt(ContractModel):
     execution_id: str | None = None
-    status: Literal["simulated", "pending", "running", "completed", "failed"]
+    status: Literal["simulated", "pending", "running", "completed", "failed", "unknown"]
     transaction_hash: str | None = None
     transaction_link: str | None = None
     gas_used_wei: str | None = None
@@ -113,6 +113,7 @@ class ExecuteAgentResponse(ContractModel):
         "running",
         "completed",
         "failed",
+        "unknown",
     ] = "held"
     decision: AgentDecision
     risk_evaluation: RiskEvaluation

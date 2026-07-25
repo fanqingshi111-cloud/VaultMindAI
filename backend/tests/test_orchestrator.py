@@ -82,6 +82,7 @@ class FakeAudit:
         self.commits = 0
         self.updated: list[tuple[str, ExecutionReceipt]] = []
         self.update_counts_at_commit: list[int] = []
+        self.live_claims: set[str] = set()
 
     def commit(self) -> None:
         self.commits += 1
@@ -101,6 +102,14 @@ class FakeAudit:
 
     def record_execution(self, receipt: ExecutionReceipt, **kwargs) -> None:
         self.executions.append(SimpleNamespace(receipt=receipt, **kwargs))
+
+    def claim_live_submission(self, decision_id: str, idempotency_key: str) -> bool:
+        if decision_id in self.live_claims or idempotency_key in self.live_claims:
+            return False
+        self.live_claims.add(decision_id)
+        self.live_claims.add(idempotency_key)
+        self.commit()
+        return True
 
     def update_execution_state(self, execution_id: str, receipt: ExecutionReceipt) -> None:
         for entry in reversed(self.executions):
@@ -894,7 +903,9 @@ async def test_concurrent_live_runs_submit_a_decision_only_once():
     first_result, second_result = await asyncio.gather(first, second)
 
     assert [call.name for call in keeperhub.calls].count("execute") == 1
-    assert {first_result.outcome, second_result.outcome} == {"completed", "simulated_only"}
+    assert {first_result.outcome, second_result.outcome} == {"completed", "unknown"}
+    duplicate = next(result for result in (first_result, second_result) if result.outcome == "unknown")
+    assert duplicate.execution_receipt.retryable is False
     assert "KEEPERHUB_LIVE_DUPLICATE_BLOCKED" in harness.audit.event_types
 
 
@@ -918,6 +929,48 @@ async def test_uncertain_mcp_exception_keeps_submitted_decision_marker():
         await harness.orchestrator.execute(request)
     retry = await harness.orchestrator.execute(request)
 
-    assert retry.outcome == "simulated_only"
+    assert retry.outcome == "unknown"
+    assert retry.execution_receipt.retryable is False
     assert [call.name for call in keeperhub.calls].count("execute") == 1
     assert "KEEPERHUB_LIVE_DUPLICATE_BLOCKED" in harness.audit.event_types
+
+
+@pytest.mark.asyncio
+async def test_live_submission_claim_survives_orchestrator_restart():
+    engine = make_engine("sqlite://")
+    init_database(engine)
+    with Session(engine) as session:
+        audit = AuditService(session)
+        approved = safe_decision()
+        audit.record_decision(approved)
+        audit.commit()
+
+        first_keeperhub = FakeKeeperHub(
+            execution=completed_receipt("direct-1", "0xabc")
+        )
+        first = orchestrator_harness(
+            server_live=True,
+            audit=audit,
+            keeperhub=first_keeperhub,
+        )
+        request = ExecuteAgentRequest(
+            mode="live",
+            confirm_live_execution=True,
+            confirmed_decision_id=approved.id,
+        )
+        first_result = await first.orchestrator.execute(request)
+
+        second_keeperhub = FakeKeeperHub(
+            execution=completed_receipt("direct-2", "0xdef")
+        )
+        restarted = orchestrator_harness(
+            server_live=True,
+            audit=audit,
+            keeperhub=second_keeperhub,
+        )
+        retry_result = await restarted.orchestrator.execute(request)
+
+    assert first_result.outcome == "completed"
+    assert retry_result.outcome == "unknown"
+    assert [call.name for call in first_keeperhub.calls].count("execute") == 1
+    assert [call.name for call in second_keeperhub.calls].count("execute") == 0

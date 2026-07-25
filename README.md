@@ -55,6 +55,11 @@ processes recorded by the launcher; it does not stop unrelated services that
 were already using the VaultMind ports. Logs and PID state are stored under the
 ignored `.vaultmind-runtime\` directory.
 
+For a supervised real Sepolia demonstration, first stop the safe launcher and
+double-click `启动 VaultMind 实盘演示.cmd`. The operator must type `SEPOLIA` before
+the launcher enables live mode. The dashboard then shows a persistent warning.
+This mode can move test ETH and must not be left unattended.
+
 Run automated checks before a demo:
 
 ```powershell
@@ -142,7 +147,14 @@ Estimated gas units: simulation.execution_receipt.gas_estimate
 Live transport: KeeperHub MCP execute_transfer
 ```
 
-After approval only, set `KEEPERHUB_LIVE_ENABLED=true` locally, restart the backend, select **Analyze**, then **Live Execute**, inspect the full recipient in the modal, and select **Confirm live execution** once. The server performs a new REST dry-run before one MCP `execute_transfer` call and uses MCP for subsequent status checks. Any failure preserves sanitized evidence and stops the flow; it does not switch transports or retry the write.
+After approval only, stop the safe launcher and double-click
+`启动 VaultMind 实盘演示.cmd`. Type `SEPOLIA`, select **Analyze**, run the REST
+simulation, inspect the full recipient and sender in the review modal, acknowledge
+the warning, and select **Execute via KeeperHub MCP** once. The server performs a
+fresh REST dry-run before one MCP `execute_transfer` call and uses MCP for status
+checks. A durable database claim prevents the same decision from being submitted
+again after a restart. If the MCP response is interrupted, VaultMind reports an
+unknown outcome and blocks retries; check Audit and Sepolia Etherscan instead.
 
 ## Verified Sepolia transaction evidence
 
@@ -154,7 +166,10 @@ After approval only, set `KEEPERHUB_LIVE_ENABLED=true` locally, restart the back
 
 ## Shutdown and reset
 
-Immediately return `KEEPERHUB_LIVE_ENABLED` to `false` in the ignored local configuration and restart or stop the backend with `Ctrl+C`. Stop the frontend with `Ctrl+C` as well. Retain only public transaction facts and sanitized audit evidence for judging; never copy a credential into a public artifact.
+Double-click `停止 VaultMind.cmd` immediately after the supervised live demo. The
+normal `启动 VaultMind.cmd` always returns the application to safe mode with live
+execution disabled. Retain only public transaction facts and sanitized audit
+evidence for judging; never copy a credential into a public artifact.
 
 ## Risk and audit controls
 

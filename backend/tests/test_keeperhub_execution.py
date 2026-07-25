@@ -131,6 +131,54 @@ async def test_tool_error_becomes_failed_receipt():
 
 
 @pytest.mark.asyncio
+async def test_transport_interruption_becomes_unknown_non_retryable_receipt():
+    class InterruptingSession:
+        async def list_tools(self):
+            return type("Tools", (), {"tools": required_tools()})()
+
+        async def call_tool(self, name, arguments=None):
+            if name == "execute_transfer":
+                raise RuntimeError("response stream interrupted")
+            return None
+
+    class InterruptingFactory:
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def session(self):
+            yield InterruptingSession()
+
+    receipt = await (await ready_adapter(InterruptingFactory())).execute(
+        execution_request()
+    )
+
+    assert receipt.status == "unknown"
+    assert receipt.retryable is False
+    assert "may have been broadcast" in receipt.error
+    assert receipt.raw["invocation"]["operation"] == "execute_transfer"
+
+
+@pytest.mark.asyncio
+async def test_explicit_unknown_status_is_not_downgraded_to_failed():
+    fake = FakeSessionFactory(
+        tools=required_tools(),
+        results=[
+            tool_success(
+                {
+                    "status": "unknown",
+                    "error": "Broadcast acknowledgement unavailable",
+                }
+            )
+        ],
+    )
+
+    receipt = await (await ready_adapter(fake)).execute(execution_request())
+
+    assert receipt.status == "unknown"
+    assert receipt.error == "Broadcast acknowledgement unavailable"
+
+
+@pytest.mark.asyncio
 async def test_get_status_uses_discovered_execution_id_field_and_normalizes_response():
     fake = FakeSessionFactory(
         tools=required_tools(),

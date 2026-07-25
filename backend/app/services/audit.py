@@ -4,9 +4,16 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import desc, select
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
-from app.models import AgentDecisionRecord, AuditEvent, KeeperHubExecution, RiskEvaluationRecord
+from app.models import (
+    AgentDecisionRecord,
+    AuditEvent,
+    KeeperHubExecution,
+    LiveSubmissionClaim,
+    RiskEvaluationRecord,
+)
 from app.sanitization import sanitize_payload
 from app.schemas import AgentDecision, ExecutionReceipt, RiskEvaluation
 
@@ -93,6 +100,16 @@ class AuditService:
         )
         self._session.add(row)
         return row
+
+    def claim_live_submission(self, decision_id: str, idempotency_key: str) -> bool:
+        """Atomically and durably prevent a live decision from being submitted twice."""
+        result = self._session.execute(
+            insert(LiveSubmissionClaim)
+            .values(decision_id=decision_id, idempotency_key=idempotency_key)
+            .on_conflict_do_nothing()
+        )
+        self._session.commit()
+        return result.rowcount == 1
 
     def update_execution_state(
         self, execution_id: str, receipt: ExecutionReceipt

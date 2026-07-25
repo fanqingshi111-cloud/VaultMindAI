@@ -222,6 +222,17 @@ export default function App({ api = apiClient }: Props) {
         decision: nextResult.decision,
         risk_preview: nextResult.risk_evaluation,
       })
+      if (
+        nextResult.outcome === 'unknown'
+        || nextResult.execution_receipt?.status === 'unknown'
+      ) {
+        setLiveStatusUnknown(true)
+        setReviewing(false)
+        if (!await refreshEvidence(generation)) return
+        setError(UNKNOWN_LIVE_STATUS_MESSAGE)
+        setActiveInspectorTab('audit')
+        return
+      }
       if (!await refreshEvidence(generation)) return
       setReviewing(false)
       setActiveInspectorTab('execution')
@@ -259,6 +270,12 @@ export default function App({ api = apiClient }: Props) {
         }
         workspace={
           <>
+            {health?.live_enabled && (
+              <StatusBanner
+                message="Sepolia live demo mode is enabled. Test ETH can move through KeeperHub MCP."
+                tone="warning"
+              />
+            )}
             {error && <StatusBanner message={error} tone="error" />}
             <AgentActivity
               analysis={analysis}

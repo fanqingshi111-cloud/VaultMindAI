@@ -44,12 +44,13 @@ def test_schema_version_is_initialized_idempotently():
     init_database(engine)
 
     with Session(engine) as session:
-        assert session.scalar(select(SchemaVersion.version)) == 2
+        assert session.scalar(select(SchemaVersion.version)) == 3
         assert session.scalars(select(SchemaVersion)).all().__len__() == 1
     assert set(inspect(engine).get_table_names()) == {
         "agent_decisions",
         "audit_events",
         "keeperhub_executions",
+        "live_submission_claims",
         "risk_evaluations",
         "schema_versions",
     }
@@ -89,7 +90,7 @@ def test_v1_sqlite_database_migrates_retryable_column_and_preserves_execution():
     assert retryable_column["nullable"] is False
     assert str(retryable_column["default"]).strip("()") in {"0", "false", "False"}
     with Session(engine) as session:
-        assert session.scalar(select(SchemaVersion.version)) == 2
+        assert session.scalar(select(SchemaVersion.version)) == 3
         assert session.scalars(select(SchemaVersion)).all().__len__() == 1
         row = session.get(KeeperHubExecution, 1)
         assert row is not None
@@ -127,7 +128,44 @@ def test_typed_decision_and_risk_are_serialized_for_audit(session):
     assert events == []
     assert service.get_decision(approved.id) == approved
     assert service.get_decision("missing") is None
-    assert session.execute(select(SchemaVersion)).scalar_one().version == 2
+    assert session.execute(select(SchemaVersion)).scalar_one().version == 3
+
+
+def test_live_submission_claim_is_atomic_and_persistent(session):
+    service = AuditService(session)
+    approved = decision()
+    service.record_decision(approved)
+    service.commit()
+
+    assert service.claim_live_submission(approved.id, approved.id) is True
+    assert service.claim_live_submission(approved.id, approved.id) is False
+
+    restarted = AuditService(session)
+    assert restarted.claim_live_submission(approved.id, approved.id) is False
+
+
+def test_existing_mcp_submission_is_backfilled_as_a_live_claim():
+    engine = make_engine("sqlite://")
+    init_database(engine)
+    with Session(engine) as session:
+        service = AuditService(session)
+        approved = decision()
+        service.record_decision(approved)
+        service.record_execution(
+            ExecutionReceipt(status="unknown"),
+            decision_id=approved.id,
+            transport="mcp",
+            tool_name="execute_transfer",
+            tool_schema={"type": "object"},
+            arguments={"idempotency_key": approved.id},
+        )
+        service.commit()
+
+    init_database(engine)
+
+    with Session(engine) as session:
+        service = AuditService(session)
+        assert service.claim_live_submission("decision-1", "decision-1") is False
 
 
 def test_mcp_evidence_is_persisted_without_authorization_header(session):

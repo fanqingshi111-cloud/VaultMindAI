@@ -68,6 +68,16 @@ class RiskEvaluationRecord(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, index=True)
 
 
+class LiveSubmissionClaim(Base):
+    __tablename__ = "live_submission_claims"
+
+    decision_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_decisions.id"), primary_key=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, index=True)
+
+
 class KeeperHubExecution(Base):
     __tablename__ = "keeperhub_executions"
 

@@ -1,5 +1,6 @@
 param(
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [switch]$EnableLive
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,6 +13,8 @@ $logRoot = Join-Path $runtimeRoot "logs"
 $statePath = Join-Path $runtimeRoot "processes.json"
 $frontendUrl = "http://127.0.0.1:5173/"
 $backendHealthUrl = "http://127.0.0.1:8000/health"
+$expectedLiveEnabled = [bool]$EnableLive
+$liveModeLabel = if ($expectedLiveEnabled) { "ENABLED - Sepolia test ETH can move" } else { "disabled" }
 
 function Get-BackendHealth {
     try {
@@ -29,7 +32,7 @@ function Get-BackendHealth {
 
 function Test-BackendReady {
     $health = Get-BackendHealth
-    return $null -ne $health -and $health.live_enabled -eq $false
+    return $null -ne $health -and $health.live_enabled -eq $expectedLiveEnabled
 }
 
 function Test-FrontendReady {
@@ -94,15 +97,20 @@ $backendProcess = $null
 $frontendProcess = $null
 
 $existingHealth = Get-BackendHealth
-if (-not (Test-Path -LiteralPath $statePath -PathType Leaf) -and $existingHealth -and $existingHealth.live_enabled -eq $true) {
-    throw "An unmanaged VaultMind backend already has live execution enabled on port 8000. Stop it before using the safe launcher."
+if (-not (Test-Path -LiteralPath $statePath -PathType Leaf) -and $existingHealth) {
+    if ($expectedLiveEnabled) {
+        throw "An unmanaged VaultMind backend already uses port 8000. Stop it before using the live demo launcher."
+    }
+    if ($existingHealth.live_enabled -eq $true) {
+        throw "An unmanaged VaultMind backend already has live execution enabled on port 8000. Stop it before using the safe launcher."
+    }
 }
 
 if (Test-Path -LiteralPath $statePath -PathType Leaf) {
     if ((Test-BackendReady) -and (Test-FrontendReady)) {
         Write-Host "VaultMind is already running from this launcher." -ForegroundColor Green
         Write-Host "Frontend: $frontendUrl"
-        Write-Host "Live execution: disabled for this launcher session"
+        Write-Host "Live execution: $liveModeLabel"
         if (-not $NoBrowser) {
             Start-Process $frontendUrl
         }
@@ -112,12 +120,20 @@ if (Test-Path -LiteralPath $statePath -PathType Leaf) {
     & (Join-Path $PSScriptRoot "stop_vaultmind.ps1")
 }
 
+$remainingHealth = Get-BackendHealth
+if ($remainingHealth -and $expectedLiveEnabled) {
+    throw "An unmanaged VaultMind backend remains on port 8000. Stop it before using the live demo launcher."
+}
+if ($remainingHealth -and $remainingHealth.live_enabled -eq $true) {
+    throw "A live-enabled unmanaged backend remains on port 8000. Stop it before continuing."
+}
+
 try {
     if (Test-BackendReady) {
         Write-Host "Backend is already available on port 8000; reusing it." -ForegroundColor DarkYellow
     }
     else {
-        $env:KEEPERHUB_LIVE_ENABLED = "false"
+        $env:KEEPERHUB_LIVE_ENABLED = if ($expectedLiveEnabled) { "true" } else { "false" }
         $backendProcess = Start-Process `
             -FilePath $python.Source `
             -ArgumentList @("-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000") `
@@ -150,6 +166,7 @@ try {
 
     $state = [ordered]@{
         created_at_utc = (Get-Date).ToUniversalTime().ToString("o")
+        live_enabled = $expectedLiveEnabled
         backend = if ($backendProcess) { Get-ProcessRecord -Process $backendProcess } else { $null }
         frontend = if ($frontendProcess) { Get-ProcessRecord -Process $frontendProcess } else { $null }
     }
@@ -157,7 +174,7 @@ try {
 
     Write-Host "VaultMind is ready." -ForegroundColor Green
     Write-Host "Frontend: $frontendUrl"
-    Write-Host "Live execution: disabled for this launcher session"
+    Write-Host "Live execution: $liveModeLabel"
     if (-not $NoBrowser) {
         Start-Process $frontendUrl
     }
