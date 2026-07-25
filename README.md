@@ -158,6 +158,18 @@ unknown outcome and blocks retries; check Audit and Sepolia Etherscan instead.
 
 ## Verified Sepolia transaction evidence
 
+- Acceptance transaction UTC timestamp: `2026-07-25T13:02:36Z`
+- Decision ID: `fallback-0148f58c-8be3-4725-9341-0547a84691f7`
+- MCP tool name: `execute_transfer`
+- Amount: `0.0001 ETH`
+- Transaction hash: `0x1d29c253b16098059834c06cee09e48dc0625bc0b3236046b4f8aec2441f072f`
+- Public explorer link: https://sepolia.etherscan.io/tx/0x1d29c253b16098059834c06cee09e48dc0625bc0b3236046b4f8aec2441f072f
+- The MCP response was interrupted after submission. VaultMind did not retry;
+  public Sepolia internal-transaction evidence was matched on sender, recipient,
+  value, and timestamp, then recorded as a separate reconciliation audit event.
+
+Earlier integration evidence:
+
 - Network: Ethereum Sepolia (`11155111`)
 - UTC timestamp: `2026-07-24T11:57:24Z`
 - MCP tool name: `execute_transfer`
