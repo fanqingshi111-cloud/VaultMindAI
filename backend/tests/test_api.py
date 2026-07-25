@@ -163,7 +163,7 @@ async def test_health_exposes_explicit_live_execution_gate():
     assert response.json()["live_enabled"] is True
 
 
-async def test_health_exposes_openai_decision_provider_without_api_key():
+async def test_health_exposes_llm_decision_provider_without_api_key():
     agent = StaticAgent(transfer_decision())
     agent.provider_name = "openai"
     agent.model = "gpt-5.6-sol"
@@ -176,13 +176,14 @@ async def test_health_exposes_openai_decision_provider_without_api_key():
     assert "api_key" not in response.text
 
 
-async def test_runtime_wires_openai_provider_when_key_is_configured(monkeypatch):
+async def test_runtime_wires_compatible_chat_provider_when_key_is_configured(monkeypatch):
     from app.main import ApiDependencies, create_app
 
     class FakeOpenAI:
-        def __init__(self, *, api_key):
-            assert api_key == "test-openai-key"
-            self.responses = object()
+        def __init__(self, *, api_key, base_url):
+            assert api_key == "test-deepseek-key"
+            assert base_url == "https://api.deepseek.com"
+            self.chat = object()
 
         async def close(self):
             return None
@@ -191,8 +192,11 @@ async def test_runtime_wires_openai_provider_when_key_is_configured(monkeypatch)
     settings = Settings(
         database_url="sqlite://",
         demo_recipient_address="0xrecipient",
-        openai_api_key="test-openai-key",
-        openai_model="gpt-5.6-sol",
+        llm_api_key="test-deepseek-key",
+        llm_provider="deepseek",
+        llm_api_style="chat_completions",
+        llm_base_url="https://api.deepseek.com",
+        llm_model="deepseek-v4-flash",
     )
     app = create_app(
         settings,
@@ -204,8 +208,8 @@ async def test_runtime_wires_openai_provider_when_key_is_configured(monkeypatch)
     )
 
     async with app.router.lifespan_context(app):
-        assert app.state.runtime.agent.provider_name == "openai"
-        assert app.state.runtime.agent.model == "gpt-5.6-sol"
+        assert app.state.runtime.agent.provider_name == "deepseek"
+        assert app.state.runtime.agent.model == "deepseek-v4-flash"
 
 
 async def test_analyze_returns_safe_503_when_llm_provider_fails():
@@ -225,7 +229,7 @@ async def test_analyze_returns_safe_503_when_llm_provider_fails():
         )
 
     assert response.status_code == 503
-    assert response.json() == {"detail": "OpenAI decision provider is unavailable"}
+    assert response.json() == {"detail": "LLM decision provider is unavailable"}
     assert "provider details" not in response.text
 
 

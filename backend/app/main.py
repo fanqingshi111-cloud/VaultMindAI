@@ -31,8 +31,9 @@ from app.schemas import (
 )
 from app.services.agent import (
     AgentService,
+    CompatibleChatDecisionProvider,
     DecisionGenerationError,
-    OpenAIDecisionProvider,
+    OpenAIResponsesDecisionProvider,
 )
 from app.services.audit import AuditService
 from app.services.keeperhub import REQUIRED_TOOLS, KeeperHubAdapter
@@ -235,23 +236,36 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
         audit = AuditService(session)
         portfolio = dependencies.portfolio or PortfolioService()
         market = dependencies.market or MarketService()
-        openai_client: AsyncOpenAI | None = None
+        llm_client: AsyncOpenAI | None = None
         if dependencies.agent is not None:
             agent = dependencies.agent
         else:
-            secret = settings.openai_api_key
+            secret = settings.llm_api_key
             api_key = secret.get_secret_value().strip() if secret is not None else ""
             provider = None
             if api_key:
-                openai_client = AsyncOpenAI(api_key=api_key)
-                provider = OpenAIDecisionProvider(
-                    openai_client,
-                    recipient_address=settings.demo_recipient_address,
-                    model=settings.openai_model,
-                    reasoning_effort=settings.openai_reasoning_effort,
+                llm_client = AsyncOpenAI(
+                    api_key=api_key,
+                    base_url=str(settings.llm_base_url).rstrip("/"),
+                )
+                provider = (
+                    OpenAIResponsesDecisionProvider(
+                        llm_client,
+                        recipient_address=settings.demo_recipient_address,
+                        model=settings.llm_model,
+                        provider_name=settings.llm_provider,
+                        reasoning_effort=settings.llm_reasoning_effort,
+                    )
+                    if settings.llm_api_style == "responses"
+                    else CompatibleChatDecisionProvider(
+                        llm_client,
+                        recipient_address=settings.demo_recipient_address,
+                        model=settings.llm_model,
+                        provider_name=settings.llm_provider,
+                    )
                 )
             agent = AgentService(
-                openai_client=provider,
+                provider=provider,
                 recipient_address=settings.demo_recipient_address,
             )
         risk = dependencies.risk or RiskEngine(settings)
@@ -284,8 +298,8 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
             yield
         finally:
             session.close()
-            if openai_client is not None:
-                await openai_client.close()
+            if llm_client is not None:
+                await llm_client.close()
             if dependencies.engine is None:
                 engine.dispose()
 
@@ -342,7 +356,7 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
         except DecisionGenerationError as exc:
             raise HTTPException(
                 status_code=503,
-                detail="OpenAI decision provider is unavailable",
+                detail="LLM decision provider is unavailable",
             ) from exc
 
     @app.post(

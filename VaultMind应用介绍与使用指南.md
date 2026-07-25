@@ -55,7 +55,7 @@ Vite 开发服务器把前端的相对 API 请求转发给 FastAPI，因此 Keep
 
 `AgentService` 接收三个输入：用户目标、演示投资组合和市场快照。
 
-配置 `OPENAI_API_KEY` 后，后端会通过 OpenAI Responses API 请求结构化决策。模型只负责在 `HOLD` 和预先批准的 `TRANSFER` 之间做判断，并生成理由和置信度；网络、币种、金额和接收地址由服务器固定，模型不能修改。未配置 OpenAI Key 时，应用会明确显示并使用确定性的安全降级：
+配置 `LLM_API_KEY` 后，后端会通过可配置的 LLM 接口请求 JSON 决策。默认预设为 DeepSeek 的 `chat/completions` 接口，也可通过 `LLM_PROVIDER`、`LLM_API_STYLE`、`LLM_BASE_URL` 和 `LLM_MODEL` 切换到 OpenAI Responses 或其他兼容服务。模型只负责在 `HOLD` 和预先批准的 `TRANSFER` 之间做判断，并生成理由和置信度；网络、币种、金额和接收地址由服务器固定，模型不能修改。未配置 LLM Key 时，应用会明确显示并使用确定性的安全降级：
 
 - 已配置接收地址时，生成一笔 `0.0001 ETH` 的 Sepolia 转账建议；
 - 没有配置接收地址时，返回 `HOLD`，不产生执行请求。

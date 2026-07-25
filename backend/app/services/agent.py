@@ -1,9 +1,10 @@
 import json
+import re
 from decimal import Decimal
 from typing import Any, Literal, Protocol
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.schemas import AgentDecision, MarketSnapshot, PortfolioState
 
@@ -30,68 +31,56 @@ class ModelDecisionProposal(BaseModel):
     confidence: float = Field(ge=0, le=1)
 
 
-class OpenAIDecisionProvider:
-    provider_name = "openai"
+_DECISION_INSTRUCTIONS = (
+    "Decide whether VaultMind should HOLD or recommend the single pre-approved "
+    "Sepolia demo transfer. The execution route is fixed by server policy: 0.0001 "
+    "native ETH to the configured allowlisted recipient on chain 11155111. Never "
+    "propose another amount, asset, network, address, protocol action, or autonomous "
+    "execution. Choose TRANSFER only when the user's objective calls for the approved "
+    "demo and the supplied portfolio context supports it; otherwise choose HOLD. "
+    "Return only JSON with action, a concise reason, and confidence from 0 to 1. "
+    'Example: {"action":"HOLD","reason":"Preserve reserves.","confidence":0.9}'
+)
 
+
+class _RouteBoundDecisionProvider:
     def __init__(
         self,
-        client: Any,
         *,
         recipient_address: str | None,
-        model: str = "gpt-5.6-sol",
-        reasoning_effort: str = "low",
+        model: str,
+        provider_name: str,
     ) -> None:
-        self._client = client
         self._recipient_address = recipient_address
         self._model = model
-        self._reasoning_effort = reasoning_effort
+        self.provider_name = provider_name
 
     @property
     def model(self) -> str:
         return self._model
 
-    async def create_decision(
+    def _input_json(
         self,
         portfolio: PortfolioState,
         market: MarketSnapshot,
         objective: str,
-    ) -> AgentDecision:
-        try:
-            response = await self._client.responses.parse(
-                model=self._model,
-                instructions=(
-                    "Decide whether VaultMind should HOLD or recommend the single "
-                    "pre-approved Sepolia demo transfer. The execution route is fixed "
-                    "by server policy: 0.0001 native ETH to the configured allowlisted "
-                    "recipient on chain 11155111. Never propose another amount, asset, "
-                    "network, address, protocol action, or autonomous execution. Choose "
-                    "TRANSFER only when the user's objective calls for the approved demo "
-                    "and the supplied portfolio context supports it; otherwise choose HOLD. "
-                    "Return a concise reason, confidence, and no chain-of-thought."
-                ),
-                input=json.dumps(
-                    {
-                        "objective": objective,
-                        "portfolio": portfolio.model_dump(mode="json"),
-                        "market": market.model_dump(mode="json"),
-                        "approved_route_available": bool(self._recipient_address),
-                    },
-                    separators=(",", ":"),
-                ),
-                text_format=ModelDecisionProposal,
-                reasoning={"effort": self._reasoning_effort},
-                max_output_tokens=500,
-                store=False,
-            )
-        except Exception as exc:
-            raise DecisionGenerationError("OpenAI decision request failed") from exc
+    ) -> str:
+        return json.dumps(
+            {
+                "objective": objective,
+                "portfolio": portfolio.model_dump(mode="json"),
+                "market": market.model_dump(mode="json"),
+                "approved_route_available": bool(self._recipient_address),
+            },
+            separators=(",", ":"),
+        )
 
-        proposal = getattr(response, "output_parsed", None)
-        if not isinstance(proposal, ModelDecisionProposal):
-            raise DecisionGenerationError("OpenAI returned an empty or invalid decision")
+    def _decision(self, proposal: ModelDecisionProposal) -> AgentDecision:
+        prefix = re.sub(r"[^a-z0-9]+", "-", self.provider_name.lower()).strip("-")
+        prefix = prefix or "llm"
         if proposal.action == "TRANSFER" and self._recipient_address:
             return AgentDecision(
-                id=f"openai-{uuid4()}",
+                id=f"{prefix}-{uuid4()}",
                 action="TRANSFER",
                 amount=Decimal("0.0001"),
                 token="ETH",
@@ -103,7 +92,7 @@ class OpenAIDecisionProvider:
                 requires_execution=True,
             )
         return AgentDecision(
-            id=f"openai-{uuid4()}",
+            id=f"{prefix}-{uuid4()}",
             action="HOLD",
             amount=Decimal("0"),
             token="ETH",
@@ -119,13 +108,105 @@ class OpenAIDecisionProvider:
         )
 
 
+class OpenAIResponsesDecisionProvider(_RouteBoundDecisionProvider):
+    def __init__(
+        self,
+        client: Any,
+        *,
+        recipient_address: str | None,
+        model: str,
+        provider_name: str = "openai",
+        reasoning_effort: str = "low",
+    ) -> None:
+        super().__init__(
+            recipient_address=recipient_address,
+            model=model,
+            provider_name=provider_name,
+        )
+        self._client = client
+        self._reasoning_effort = reasoning_effort
+
+    async def create_decision(
+        self,
+        portfolio: PortfolioState,
+        market: MarketSnapshot,
+        objective: str,
+    ) -> AgentDecision:
+        try:
+            response = await self._client.responses.parse(
+                model=self._model,
+                instructions=_DECISION_INSTRUCTIONS,
+                input=self._input_json(portfolio, market, objective),
+                text_format=ModelDecisionProposal,
+                reasoning={"effort": self._reasoning_effort},
+                max_output_tokens=500,
+                store=False,
+            )
+        except Exception as exc:
+            raise DecisionGenerationError("LLM decision request failed") from exc
+
+        proposal = getattr(response, "output_parsed", None)
+        if not isinstance(proposal, ModelDecisionProposal):
+            raise DecisionGenerationError("LLM returned an empty or invalid decision")
+        return self._decision(proposal)
+
+
+class CompatibleChatDecisionProvider(_RouteBoundDecisionProvider):
+    """Decision provider for DeepSeek and other OpenAI-compatible chat APIs."""
+
+    def __init__(
+        self,
+        client: Any,
+        *,
+        recipient_address: str | None,
+        model: str,
+        provider_name: str,
+    ) -> None:
+        super().__init__(
+            recipient_address=recipient_address,
+            model=model,
+            provider_name=provider_name,
+        )
+        self._client = client
+
+    async def create_decision(
+        self,
+        portfolio: PortfolioState,
+        market: MarketSnapshot,
+        objective: str,
+    ) -> AgentDecision:
+        try:
+            response = await self._client.chat.completions.create(
+                model=self._model,
+                messages=[
+                    {"role": "system", "content": _DECISION_INSTRUCTIONS},
+                    {
+                        "role": "user",
+                        "content": self._input_json(portfolio, market, objective),
+                    },
+                ],
+                response_format={"type": "json_object"},
+                max_tokens=500,
+                stream=False,
+            )
+            content = response.choices[0].message.content
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError("empty response")
+            proposal = ModelDecisionProposal.model_validate_json(content)
+        except (ValidationError, ValueError, IndexError, AttributeError) as exc:
+            raise DecisionGenerationError("LLM returned an empty or invalid decision") from exc
+        except Exception as exc:
+            raise DecisionGenerationError("LLM decision request failed") from exc
+        return self._decision(proposal)
+
+
 class AgentService:
     def __init__(
         self,
-        openai_client: DecisionProvider | None,
+        provider: DecisionProvider | None,
         recipient_address: str | None,
     ) -> None:
-        self._provider = openai_client
+        self._provider = provider
         self._recipient_address = recipient_address
 
     @property

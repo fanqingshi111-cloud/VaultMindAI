@@ -11,6 +11,9 @@ interface SystemPanelProps {
 
 export function SystemPanel({ health, apiTarget, onClose }: SystemPanelProps) {
   const closeRef = useRef<HTMLButtonElement>(null)
+  const decisionProvider = health && health.decision_provider !== 'deterministic'
+    ? `${health.decision_provider} ${health.decision_model ?? ''}`.trim()
+    : 'Deterministic safety fallback'
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
     closeRef.current?.focus()
@@ -41,7 +44,7 @@ export function SystemPanel({ health, apiTarget, onClose }: SystemPanelProps) {
           <div><dt>Live execution</dt><dd>{health?.live_enabled ? 'Enabled' : 'Disabled'}</dd></div>
           <div><dt>REST simulation</dt><dd>{health?.simulation.configured ? 'Ready' : 'Unavailable'}</dd></div>
           <div><dt>KeeperHub MCP</dt><dd>{health?.mcp.ready ? 'Ready' : 'Unavailable'}</dd></div>
-          <div><dt>Decision provider</dt><dd>{health?.decision_provider === 'openai' ? `OpenAI ${health.decision_model ?? ''}`.trim() : 'Deterministic safety fallback'}</dd></div>
+          <div><dt>Decision provider</dt><dd>{decisionProvider}</dd></div>
         </dl>
       </section>
     </div>

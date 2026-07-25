@@ -21,7 +21,7 @@ VaultMind never signs a transaction, holds wallet material, broadcasts through a
 React dashboard
     -> same-origin VaultMind API routes
 FastAPI orchestrator
-    -> OpenAI structured recommendation (or explicit deterministic fallback)
+    -> configurable LLM JSON recommendation (or explicit deterministic fallback)
     -> deterministic itemized Risk Engine
     -> KeeperHub REST dry-run (simulate=true)
     -> guarded KeeperHub MCP live write + live status
@@ -41,14 +41,18 @@ Create the ignored local configuration file without committing it:
 Copy-Item .env.example backend\.env
 ```
 
-Set the required values locally in `backend\.env`: `OPENAI_API_KEY`,
-`OPENAI_MODEL=gpt-5.6-sol`, `KEEPERHUB_API_KEY`, `DEMO_RECIPIENT_ADDRESS`,
+Set the required values locally in `backend\.env`: `LLM_API_KEY`,
+`LLM_PROVIDER`, `LLM_API_STYLE`, `LLM_BASE_URL`, `LLM_MODEL`,
+`KEEPERHUB_API_KEY`, `DEMO_RECIPIENT_ADDRESS`,
 `KEEPERHUB_DIRECT_API_URL=https://app.keeperhub.com/api`, and
-`KEEPERHUB_LIVE_ENABLED=false`. Do not print the file or its values. When an
-OpenAI key is configured, the Responses API produces a structured HOLD or
-TRANSFER recommendation. The server, not the model, fixes the allowlisted
+`KEEPERHUB_LIVE_ENABLED=false`. Do not print the file or its values. The default
+DeepSeek preset uses `chat_completions`, `https://api.deepseek.com`, and
+`deepseek-v4-flash`. Any compatible provider can be selected by changing these
+`LLM_*` values. OpenAI Responses remains available with `LLM_PROVIDER=openai`,
+`LLM_API_STYLE=responses`, `LLM_BASE_URL=https://api.openai.com/v1`, and an
+appropriate OpenAI model. The server, not the model, fixes the allowlisted
 Sepolia route, and the deterministic risk engine remains authoritative. Without
-an OpenAI key, VaultMind reports and uses a deterministic safety fallback.
+an LLM key, VaultMind reports and uses a deterministic safety fallback.
 
 ## Install, test, and start
 

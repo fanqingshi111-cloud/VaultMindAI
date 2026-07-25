@@ -7,9 +7,10 @@ import pytest
 from app.schemas import AgentDecision, MarketSnapshot, PortfolioState
 from app.services.agent import (
     AgentService,
+    CompatibleChatDecisionProvider,
     DecisionGenerationError,
     ModelDecisionProposal,
-    OpenAIDecisionProvider,
+    OpenAIResponsesDecisionProvider,
 )
 from app.services.market import MarketService
 from app.services.portfolio import PortfolioService
@@ -55,7 +56,7 @@ def test_market_service_uses_injected_clock_and_returns_demo_contexts():
 
 @pytest.mark.asyncio
 async def test_fallback_creates_small_sepolia_transfer_when_recipient_is_configured():
-    service = AgentService(openai_client=None, recipient_address=RECIPIENT)
+    service = AgentService(provider=None, recipient_address=RECIPIENT)
 
     decision = await service.decide(portfolio(), market(), "Demonstrate a safe transfer")
 
@@ -72,7 +73,7 @@ async def test_fallback_reason_is_concise_and_does_not_echo_untrusted_objective(
     objective = "untrusted-objective-" * 100
 
     decision = await AgentService(
-        openai_client=None, recipient_address=RECIPIENT
+        provider=None, recipient_address=RECIPIENT
     ).decide(portfolio(), market(), objective)
 
     assert decision.reason == "Safe Sepolia demo transfer."
@@ -82,7 +83,7 @@ async def test_fallback_reason_is_concise_and_does_not_echo_untrusted_objective(
 
 @pytest.mark.asyncio
 async def test_fallback_holds_when_recipient_is_missing():
-    decision = await AgentService(openai_client=None, recipient_address=None).decide(
+    decision = await AgentService(provider=None, recipient_address=None).decide(
         portfolio(), market(), "Preserve capital"
     )
 
@@ -109,7 +110,7 @@ async def test_agent_service_uses_configured_provider_instead_of_fallback():
             )
 
     decision = await AgentService(
-        openai_client=Provider(), recipient_address=RECIPIENT
+        provider=Provider(), recipient_address=RECIPIENT
     ).decide(portfolio(), market(), "Provider decision")
 
     assert decision.id == "provider-decision"
@@ -135,7 +136,7 @@ async def test_openai_provider_uses_responses_api_and_server_owned_route():
         responses = Responses()
 
     client = Client()
-    provider = OpenAIDecisionProvider(
+    provider = OpenAIResponsesDecisionProvider(
         client,
         recipient_address=RECIPIENT,
         model="gpt-5.6-sol",
@@ -166,8 +167,8 @@ async def test_openai_provider_holds_when_model_selects_hold():
             )
 
     client = SimpleNamespace(responses=Responses())
-    decision = await OpenAIDecisionProvider(
-        client, recipient_address=RECIPIENT
+    decision = await OpenAIResponsesDecisionProvider(
+        client, recipient_address=RECIPIENT, model="gpt-5.6-sol"
     ).create_decision(portfolio(), market(), "Preserve all funds")
 
     assert decision.action == "HOLD"
@@ -181,8 +182,10 @@ async def test_openai_provider_rejects_empty_structured_response():
         async def parse(self, **kwargs):
             return SimpleNamespace(output_parsed=None)
 
-    provider = OpenAIDecisionProvider(
-        SimpleNamespace(responses=Responses()), recipient_address=RECIPIENT
+    provider = OpenAIResponsesDecisionProvider(
+        SimpleNamespace(responses=Responses()),
+        recipient_address=RECIPIENT,
+        model="gpt-5.6-sol",
     )
 
     with pytest.raises(DecisionGenerationError, match="empty"):
@@ -196,8 +199,65 @@ async def test_openai_provider_normalizes_malformed_structured_response_to_error
             raise RuntimeError("provider unavailable")
 
     with pytest.raises(DecisionGenerationError, match="request failed"):
-        await OpenAIDecisionProvider(
-            SimpleNamespace(responses=Responses()), recipient_address=RECIPIENT
+        await OpenAIResponsesDecisionProvider(
+            SimpleNamespace(responses=Responses()),
+            recipient_address=RECIPIENT,
+            model="gpt-5.6-sol",
         ).create_decision(
             portfolio(), market(), "Reject malformed output"
         )
+
+
+@pytest.mark.asyncio
+async def test_compatible_chat_provider_uses_json_output_and_server_owned_route():
+    class Completions:
+        kwargs = None
+
+        async def create(self, **kwargs):
+            self.kwargs = kwargs
+            message = SimpleNamespace(
+                content=(
+                    '{"action":"TRANSFER","reason":"Approved demo requested.",'
+                    '"confidence":0.88}'
+                )
+            )
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    completions = Completions()
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    provider = CompatibleChatDecisionProvider(
+        client,
+        recipient_address=RECIPIENT,
+        model="deepseek-v4-flash",
+        provider_name="deepseek",
+    )
+
+    decision = await provider.create_decision(
+        portfolio(), market(), "Run the approved Sepolia demo"
+    )
+
+    assert decision.id.startswith("deepseek-")
+    assert decision.amount == Decimal("0.0001")
+    assert decision.target_address == RECIPIENT
+    assert completions.kwargs["model"] == "deepseek-v4-flash"
+    assert completions.kwargs["response_format"] == {"type": "json_object"}
+    assert completions.kwargs["stream"] is False
+
+
+@pytest.mark.asyncio
+async def test_compatible_chat_provider_rejects_invalid_json():
+    class Completions:
+        async def create(self, **kwargs):
+            message = SimpleNamespace(content="not-json")
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    provider = CompatibleChatDecisionProvider(
+        client,
+        recipient_address=RECIPIENT,
+        model="custom-model",
+        provider_name="custom",
+    )
+
+    with pytest.raises(DecisionGenerationError, match="invalid"):
+        await provider.create_decision(portfolio(), market(), "Reject invalid output")
