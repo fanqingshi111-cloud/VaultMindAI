@@ -75,6 +75,25 @@ class TreasuryOrchestrator:
         self._record_event(
             "AGENT_DECISION_CREATED", "Agent decision was created.", decision_id=decision.id
         )
+        provider_name = getattr(self._agent, "provider_name", "injected")
+        provider_model = getattr(self._agent, "model", None)
+        self._record_event(
+            (
+                "LLM_DECISION_CREATED"
+                if provider_name == "openai"
+                else "DETERMINISTIC_DECISION_CREATED"
+                if provider_name == "deterministic"
+                else "INJECTED_DECISION_CREATED"
+            ),
+            (
+                f"OpenAI model {provider_model or 'unknown'} created the decision."
+                if provider_name == "openai"
+                else "The deterministic safety fallback created the decision."
+                if provider_name == "deterministic"
+                else "An injected decision provider created the decision."
+            ),
+            decision_id=decision.id,
+        )
         self._record_risk(risk_preview)
         self._record_event(
             "RISK_CHECK_PASSED" if risk_preview.allowed else "RISK_CHECK_BLOCKED",

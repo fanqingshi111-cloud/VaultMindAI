@@ -21,6 +21,8 @@ export interface Health {
   simulation: SimulationReadiness
   mcp: McpReadiness
   live_enabled: boolean
+  decision_provider: string
+  decision_model: string | null
 }
 
 export interface Portfolio {

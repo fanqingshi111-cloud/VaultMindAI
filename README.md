@@ -21,7 +21,8 @@ VaultMind never signs a transaction, holds wallet material, broadcasts through a
 React dashboard
     -> same-origin VaultMind API routes
 FastAPI orchestrator
-    -> deterministic decision + itemized Risk Engine
+    -> OpenAI structured recommendation (or explicit deterministic fallback)
+    -> deterministic itemized Risk Engine
     -> KeeperHub REST dry-run (simulate=true)
     -> guarded KeeperHub MCP live write + live status
     -> SQLite audit trail
@@ -40,7 +41,14 @@ Create the ignored local configuration file without committing it:
 Copy-Item .env.example backend\.env
 ```
 
-Set the required values locally in `backend\.env`: `KEEPERHUB_API_KEY`, `DEMO_RECIPIENT_ADDRESS`, `KEEPERHUB_DIRECT_API_URL=https://app.keeperhub.com/api`, and `KEEPERHUB_LIVE_ENABLED=false`. Do not print the file or its values. Route A keeps live mode disabled during setup and dry-run.
+Set the required values locally in `backend\.env`: `OPENAI_API_KEY`,
+`OPENAI_MODEL=gpt-5.6-sol`, `KEEPERHUB_API_KEY`, `DEMO_RECIPIENT_ADDRESS`,
+`KEEPERHUB_DIRECT_API_URL=https://app.keeperhub.com/api`, and
+`KEEPERHUB_LIVE_ENABLED=false`. Do not print the file or its values. When an
+OpenAI key is configured, the Responses API produces a structured HOLD or
+TRANSFER recommendation. The server, not the model, fixes the allowlisted
+Sepolia route, and the deterministic risk engine remains authoritative. Without
+an OpenAI key, VaultMind reports and uses a deterministic safety fallback.
 
 ## Install, test, and start
 

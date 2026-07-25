@@ -13,6 +13,7 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from openai import AsyncOpenAI
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -28,7 +29,11 @@ from app.schemas import (
     MarketSnapshot,
     PortfolioState,
 )
-from app.services.agent import AgentService
+from app.services.agent import (
+    AgentService,
+    DecisionGenerationError,
+    OpenAIDecisionProvider,
+)
 from app.services.audit import AuditService
 from app.services.keeperhub import REQUIRED_TOOLS, KeeperHubAdapter
 from app.services.market import MarketService
@@ -61,6 +66,8 @@ class HealthResponse(BaseModel):
     simulation: SimulationReadinessResponse
     mcp: McpReadinessResponse
     live_enabled: bool
+    decision_provider: str
+    decision_model: str | None = None
 
 
 class ExecutionResponse(BaseModel):
@@ -117,6 +124,7 @@ class _Runtime:
     session: Session
     portfolio: Any
     market: Any
+    agent: Any
     audit: AuditService
     simulator: Any
     keeperhub: Any
@@ -227,9 +235,25 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
         audit = AuditService(session)
         portfolio = dependencies.portfolio or PortfolioService()
         market = dependencies.market or MarketService()
-        agent = dependencies.agent or AgentService(
-            openai_client=None, recipient_address=settings.demo_recipient_address
-        )
+        openai_client: AsyncOpenAI | None = None
+        if dependencies.agent is not None:
+            agent = dependencies.agent
+        else:
+            secret = settings.openai_api_key
+            api_key = secret.get_secret_value().strip() if secret is not None else ""
+            provider = None
+            if api_key:
+                openai_client = AsyncOpenAI(api_key=api_key)
+                provider = OpenAIDecisionProvider(
+                    openai_client,
+                    recipient_address=settings.demo_recipient_address,
+                    model=settings.openai_model,
+                    reasoning_effort=settings.openai_reasoning_effort,
+                )
+            agent = AgentService(
+                openai_client=provider,
+                recipient_address=settings.demo_recipient_address,
+            )
         risk = dependencies.risk or RiskEngine(settings)
         simulator = dependencies.simulator or KeeperHubSimulationClient(settings)
         keeperhub = dependencies.keeperhub or KeeperHubAdapter(McpSessionFactory(settings))
@@ -250,6 +274,7 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
             session=session,
             portfolio=portfolio,
             market=market,
+            agent=agent,
             audit=audit,
             simulator=simulator,
             keeperhub=keeperhub,
@@ -259,6 +284,8 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
             yield
         finally:
             session.close()
+            if openai_client is not None:
+                await openai_client.close()
             if dependencies.engine is None:
                 engine.dispose()
 
@@ -296,6 +323,8 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
             simulation=_simulation_readiness(current.simulator),
             mcp=_mcp_readiness(current.keeperhub),
             live_enabled=settings.keeperhub_live_enabled,
+            decision_provider=getattr(current.agent, "provider_name", "injected"),
+            decision_model=getattr(current.agent, "model", None),
         )
 
     @app.get("/portfolio", response_model=PortfolioState)
@@ -308,7 +337,13 @@ def create_app(settings: Settings, dependencies: ApiDependencies | None = None) 
 
     @app.post("/agent/analyze", response_model=AnalyzeResponse)
     async def analyze(body: AnalyzeRequest, request: Request) -> AnalyzeResponse:
-        return await runtime(request).orchestrator.analyze(body)
+        try:
+            return await runtime(request).orchestrator.analyze(body)
+        except DecisionGenerationError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="OpenAI decision provider is unavailable",
+            ) from exc
 
     @app.post(
         "/agent/execute",

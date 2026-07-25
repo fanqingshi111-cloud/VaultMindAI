@@ -8,6 +8,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     openai_api_key: SecretStr | None = None
+    openai_model: str = "gpt-5.6-sol"
+    openai_reasoning_effort: Literal[
+        "none", "low", "medium", "high", "xhigh", "max"
+    ] = "low"
     keeperhub_api_key: SecretStr | None = None
     keeperhub_mcp_url: AnyHttpUrl = "https://app.keeperhub.com/mcp"
     keeperhub_direct_api_url: AnyHttpUrl = "https://app.keeperhub.com/api"

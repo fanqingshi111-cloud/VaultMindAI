@@ -148,6 +148,8 @@ async def test_health_exposes_mcp_readiness_without_secrets():
             "error": None,
         },
         "live_enabled": False,
+        "decision_provider": "injected",
+        "decision_model": None,
     }
     assert "test-api-key" not in response.text
     assert "api_key" not in response.text
@@ -159,6 +161,72 @@ async def test_health_exposes_explicit_live_execution_gate():
 
     assert response.status_code == 200
     assert response.json()["live_enabled"] is True
+
+
+async def test_health_exposes_openai_decision_provider_without_api_key():
+    agent = StaticAgent(transfer_decision())
+    agent.provider_name = "openai"
+    agent.model = "gpt-5.6-sol"
+
+    async with make_client(agent=agent) as client:
+        response = await client.get("/health")
+
+    assert response.json()["decision_provider"] == "openai"
+    assert response.json()["decision_model"] == "gpt-5.6-sol"
+    assert "api_key" not in response.text
+
+
+async def test_runtime_wires_openai_provider_when_key_is_configured(monkeypatch):
+    from app.main import ApiDependencies, create_app
+
+    class FakeOpenAI:
+        def __init__(self, *, api_key):
+            assert api_key == "test-openai-key"
+            self.responses = object()
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr("app.main.AsyncOpenAI", FakeOpenAI)
+    settings = Settings(
+        database_url="sqlite://",
+        demo_recipient_address="0xrecipient",
+        openai_api_key="test-openai-key",
+        openai_model="gpt-5.6-sol",
+    )
+    app = create_app(
+        settings,
+        ApiDependencies(
+            engine=make_engine(settings.database_url),
+            simulator=FakeSimulator(),
+            keeperhub=FakeKeeperHub(),
+        ),
+    )
+
+    async with app.router.lifespan_context(app):
+        assert app.state.runtime.agent.provider_name == "openai"
+        assert app.state.runtime.agent.model == "gpt-5.6-sol"
+
+
+async def test_analyze_returns_safe_503_when_llm_provider_fails():
+    from app.services.agent import DecisionGenerationError
+
+    class FailingAgent:
+        provider_name = "openai"
+        model = "gpt-5.6-sol"
+
+        async def decide(self, portfolio, market, objective):
+            raise DecisionGenerationError("provider details must remain private")
+
+    async with make_client(agent=FailingAgent()) as client:
+        response = await client.post(
+            "/agent/analyze",
+            json={"risk_profile": "MEDIUM", "objective": "Evaluate the route"},
+        )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "OpenAI decision provider is unavailable"}
+    assert "provider details" not in response.text
 
 
 async def test_runtime_injects_the_explicit_rest_simulator_into_orchestrator():

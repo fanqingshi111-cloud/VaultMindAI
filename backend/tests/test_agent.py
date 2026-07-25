@@ -1,10 +1,16 @@
 from datetime import datetime, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
 from app.schemas import AgentDecision, MarketSnapshot, PortfolioState
-from app.services.agent import AgentService, DecisionGenerationError, OpenAIDecisionProvider
+from app.services.agent import (
+    AgentService,
+    DecisionGenerationError,
+    ModelDecisionProposal,
+    OpenAIDecisionProvider,
+)
 from app.services.market import MarketService
 from app.services.portfolio import PortfolioService
 
@@ -111,26 +117,73 @@ async def test_agent_service_uses_configured_provider_instead_of_fallback():
 
 
 @pytest.mark.asyncio
-async def test_openai_provider_rejects_empty_structured_response():
-    class EmptyMessage:
-        parsed = None
+async def test_openai_provider_uses_responses_api_and_server_owned_route():
+    class Responses:
+        kwargs = None
 
-    class EmptyChoice:
-        message = EmptyMessage()
-
-    class EmptyCompletion:
-        choices = [EmptyChoice()]
-
-    class Completions:
         async def parse(self, **kwargs):
-            return EmptyCompletion()
+            self.kwargs = kwargs
+            return SimpleNamespace(
+                output_parsed=ModelDecisionProposal(
+                    action="TRANSFER",
+                    reason="The approved demo matches the objective.",
+                    confidence=0.86,
+                )
+            )
 
     class Client:
-        class beta:
-            class chat:
-                completions = Completions()
+        responses = Responses()
 
-    provider = OpenAIDecisionProvider(Client())
+    client = Client()
+    provider = OpenAIDecisionProvider(
+        client,
+        recipient_address=RECIPIENT,
+        model="gpt-5.6-sol",
+        reasoning_effort="low",
+    )
+    decision = await provider.create_decision(
+        portfolio(), market(), "Run the approved Sepolia demo"
+    )
+
+    assert decision.id.startswith("openai-")
+    assert decision.action == "TRANSFER"
+    assert decision.amount == Decimal("0.0001")
+    assert decision.target_address == RECIPIENT
+    assert decision.chain_id == 11155111
+    assert client.responses.kwargs["model"] == "gpt-5.6-sol"
+    assert client.responses.kwargs["text_format"] is ModelDecisionProposal
+    assert client.responses.kwargs["store"] is False
+
+
+@pytest.mark.asyncio
+async def test_openai_provider_holds_when_model_selects_hold():
+    class Responses:
+        async def parse(self, **kwargs):
+            return SimpleNamespace(
+                output_parsed=ModelDecisionProposal(
+                    action="HOLD", reason="The objective prioritizes reserves.", confidence=0.91
+                )
+            )
+
+    client = SimpleNamespace(responses=Responses())
+    decision = await OpenAIDecisionProvider(
+        client, recipient_address=RECIPIENT
+    ).create_decision(portfolio(), market(), "Preserve all funds")
+
+    assert decision.action == "HOLD"
+    assert decision.amount == Decimal("0")
+    assert decision.requires_execution is False
+
+
+@pytest.mark.asyncio
+async def test_openai_provider_rejects_empty_structured_response():
+    class Responses:
+        async def parse(self, **kwargs):
+            return SimpleNamespace(output_parsed=None)
+
+    provider = OpenAIDecisionProvider(
+        SimpleNamespace(responses=Responses()), recipient_address=RECIPIENT
+    )
 
     with pytest.raises(DecisionGenerationError, match="empty"):
         await provider.create_decision(portfolio(), market(), "Reject empty output")
@@ -138,19 +191,13 @@ async def test_openai_provider_rejects_empty_structured_response():
 
 @pytest.mark.asyncio
 async def test_openai_provider_normalizes_malformed_structured_response_to_error():
-    class MalformedCompletion:
-        choices = [object()]
-
-    class Completions:
+    class Responses:
         async def parse(self, **kwargs):
-            return MalformedCompletion()
+            raise RuntimeError("provider unavailable")
 
-    class Client:
-        class beta:
-            class chat:
-                completions = Completions()
-
-    with pytest.raises(DecisionGenerationError, match="invalid"):
-        await OpenAIDecisionProvider(Client()).create_decision(
+    with pytest.raises(DecisionGenerationError, match="request failed"):
+        await OpenAIDecisionProvider(
+            SimpleNamespace(responses=Responses()), recipient_address=RECIPIENT
+        ).create_decision(
             portfolio(), market(), "Reject malformed output"
         )

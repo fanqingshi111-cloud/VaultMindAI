@@ -8,6 +8,8 @@ import { TaskSidebar } from './TaskSidebar'
 const health = {
   status: 'ok' as const,
   live_enabled: false,
+  decision_provider: 'openai',
+  decision_model: 'gpt-5.6-sol',
   simulation: {
     transport: 'keeperhub_rest' as const,
     configured: true,
@@ -45,6 +47,7 @@ describe('TaskSidebar', () => {
     expect(screen.getByText('Preserve capital')).toBeVisible()
     expect(screen.getByText('REST simulation ready')).toBeVisible()
     expect(screen.getByText('MCP ready')).toBeVisible()
+    expect(screen.getByText('LLM gpt-5.6-sol')).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: /Transfer · decision/ }))
     expect(onSelectTask).toHaveBeenCalledWith('decision-1')
   })

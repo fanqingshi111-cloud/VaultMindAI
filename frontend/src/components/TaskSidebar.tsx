@@ -55,6 +55,7 @@ export function TaskSidebar({
       <div className="sidebar-status">
         <span>{health?.simulation.configured ? 'REST simulation ready' : 'REST simulation unavailable'}</span>
         <span>{health?.mcp.ready ? 'MCP ready' : 'MCP unavailable'}</span>
+        <span>{health?.decision_provider === 'openai' ? `LLM ${health.decision_model ?? 'ready'}` : 'Deterministic decision fallback'}</span>
         <span>Sepolia · 11155111</span>
       </div>
       <button className="settings-button" type="button" onClick={onOpenSettings}><Icon name="settings" />Settings</button>

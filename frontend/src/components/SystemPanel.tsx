@@ -41,6 +41,7 @@ export function SystemPanel({ health, apiTarget, onClose }: SystemPanelProps) {
           <div><dt>Live execution</dt><dd>{health?.live_enabled ? 'Enabled' : 'Disabled'}</dd></div>
           <div><dt>REST simulation</dt><dd>{health?.simulation.configured ? 'Ready' : 'Unavailable'}</dd></div>
           <div><dt>KeeperHub MCP</dt><dd>{health?.mcp.ready ? 'Ready' : 'Unavailable'}</dd></div>
+          <div><dt>Decision provider</dt><dd>{health?.decision_provider === 'openai' ? `OpenAI ${health.decision_model ?? ''}`.trim() : 'Deterministic safety fallback'}</dd></div>
         </dl>
       </section>
     </div>

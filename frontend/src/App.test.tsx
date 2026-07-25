@@ -61,6 +61,8 @@ function readyLiveHealth() {
   return {
     status: 'ok',
     live_enabled: true,
+    decision_provider: 'openai',
+    decision_model: 'gpt-5.6-sol',
     simulation: {
       transport: 'keeperhub_rest',
       configured: true,
@@ -75,6 +77,8 @@ function fakeApi(overrides: Record<string, unknown> = {}) {
     health: vi.fn().mockResolvedValue({
       status: 'ok',
       live_enabled: false,
+      decision_provider: 'deterministic',
+      decision_model: null,
       simulation: {
         transport: 'keeperhub_rest',
         configured: true,
