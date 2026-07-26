@@ -1,5 +1,25 @@
 # VaultMind AI
 
+[![CI](https://github.com/fanqingshi111-cloud/VaultMindAI/actions/workflows/ci.yml/badge.svg)](https://github.com/fanqingshi111-cloud/VaultMindAI/actions/workflows/ci.yml)
+
+**AI proposes; deterministic policy protects; a human authorizes; KeeperHub MCP executes.**
+
+VaultMind is an AI treasury operator console built for the DoraHacks Agents Onchain hackathon. An LLM (DeepSeek by default, or another OpenAI-compatible provider) analyzes a demo treasury and proposes a decision; a deterministic risk engine evaluates every policy rule; a KeeperHub REST dry-run proves the transfer shape without moving funds; and only after explicit human review does a single KeeperHub MCP call move real Sepolia test ETH — with a complete, sanitized audit trail from decision to transaction hash.
+
+```mermaid
+flowchart LR
+    A[LLM decision<br/>DeepSeek / OpenAI-compatible] --> B[Deterministic<br/>Risk Engine]
+    B --> C[KeeperHub REST dry-run<br/>simulate only, no funds move]
+    C --> D{Human review<br/>and confirmation}
+    D -->|approved once| E[KeeperHub MCP<br/>execute_transfer]
+    D -->|rejected| G[No execution]
+    E --> F[Sepolia transaction hash<br/>+ SQLite audit trail]
+```
+
+## Demo video
+
+_Coming soon — the 90-second walkthrough follows [docs/demo-script.md](docs/demo-script.md). Verified on-chain evidence is listed below in this README._
+
 ## Purpose and Route A boundary
 
 VaultMind is a hackathon operator console for one deliberately narrow workflow: analyze a demo treasury, apply deterministic policy, run a no-write KeeperHub REST dry-run for a small native ETH transfer, and—only after explicit human confirmation—submit that transfer on Sepolia through KeeperHub MCP. Route A does not implement mainnet, ERC-20, protocol actions, x402, or MPP.
@@ -206,6 +226,14 @@ For an executable Route A decision, the engine evaluates every rule without shor
 - Sepolia `11155111`, native `ETH`, and the exact configured recipient allowlist.
 
 SQLite correlates decision, risk results, REST dry-run evidence, MCP submission/status evidence, and audit events. Stored evidence is sanitized; it records transport, tool name, schema hash, arguments, normalized receipt fields, and UTC timestamps without credential or authorization material.
+
+## Roadmap beyond Route A
+
+Route A is deliberately the smallest end-to-end slice that proves the full trust chain. The same gates extend naturally to:
+
+- **Protocol actions (Route B):** discover Aave V3 supply parameters through KeeperHub `search_protocol_actions` and execute through `execute_protocol_action`, behind the same dry-run, risk-engine, and human-confirmation gates.
+- **Live market data:** replace the deterministic market snapshot with a real price feed so LLM proposals react to observed conditions; the deterministic risk engine remains authoritative.
+- **Richer policy:** per-recipient budgets, rate limits, and time-window rules as additional deterministic checks that fail closed.
 
 ## Known limitations
 

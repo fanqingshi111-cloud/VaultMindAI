@@ -1,51 +1,47 @@
 # VaultMind 90-second demo script
 
-## 0-15: A safe hybrid execution boundary
+## 0–15 seconds: The trust boundary
 
-**Say:** “VaultMind makes the last mile observable. It uses KeeperHub REST only to dry-run a transfer with `simulate: true`; KeeperHub MCP is reserved for the human-approved live write and live status.”
+**Say:** “VaultMind makes the last mile of an AI treasury action observable. An LLM proposes, deterministic policy protects, a human authorizes, and KeeperHub MCP executes.”
 
-**Show:** Agent decision → Risk Engine → REST dry-run → confirmed MCP execution → audit. State that this is native ETH on Sepolia, not mainnet, and that no x402 or MPP transaction is required.
+**Show:** The flow from LLM decision to Risk Engine, REST dry-run, human confirmation, MCP execution, and audit. State that the demo uses native test ETH on Sepolia, never mainnet funds.
 
-## 15-30: Readiness is split, and live mode starts off
+## 15–30 seconds: Readiness and safe defaults
 
-**Say:** “REST dry-run readiness and MCP live readiness are separate. Live mode is false by default, and MCP discovery must find five tools before a write can even be considered.”
+**Say:** “Simulation readiness and live MCP readiness are separate. Live mode starts disabled, and all required KeeperHub tools must be discovered before a write can be considered.”
 
-**Show:** `simulation.configured`, `mcp.ready`, empty `missing_tools`, and `live_enabled=false`. Name the five tools: `tools_documentation`, `execute_transfer`, `get_direct_execution_status`, `list_integrations`, and `get_wallet_integration`. Mention the 30% allocation cap, 20% reserve floor, and 0.70 confidence floor.
+**Show:** The DeepSeek model, `simulation.configured`, `mcp.ready`, an empty `missing_tools` list, and `live_enabled=false`.
 
-## 30-45: Analyze without moving funds
+## 30–45 seconds: Analyze without moving funds
 
 **Action:** Select **Analyze**.
 
-**Say:** “Analyze records a structured decision and every risk result. It cannot move funds.”
+**Say:** “DeepSeek returns a structured HOLD or TRANSFER recommendation. The server—not the model—owns the network, asset, amount, and allowlisted recipient. Analyze cannot move funds.”
 
-**Show:** The `TRANSFER` decision, small amount, native ETH, Sepolia `11155111`, complete recipient, confidence, and decision ID.
+**Show:** The decision, confidence, Sepolia chain `11155111`, recipient, and itemized risk checks.
 
-## 45-60: REST dry-run, never a REST write
+## 45–60 seconds: REST dry-run
 
-**Action:** Select **Simulate** while live mode remains off.
+**Action:** Select **Run Simulation** while live mode remains off.
 
-**Say:** “Every risk rule is evaluated. When they pass, VaultMind sends a REST dry-run with a strict boolean simulation value. This proves the proposed transfer shape but creates no live execution.”
+**Say:** “KeeperHub REST is dry-run only. It validates the transfer shape, sender, revert result, and gas estimate without creating a transaction.”
 
-**Show:** `simulated_only`, transport `keeperhub_rest`, valid sender, positive gas estimate, and no execution ID or transaction hash. Do not call it MCP simulation.
+**Show:** `simulated_only`, transport `keeperhub_rest`, a valid sender, a positive gas estimate, and no transaction hash.
 
-## 60-75: Explicit human confirmation before MCP write
+## 60–75 seconds: Human-gated MCP execution
 
-**Precondition:** The operator reads the full Sepolia network, amount, recipient, sender, dry-run success, would-revert result, and estimated gas directly from the fresh response. The operator then gives explicit approval and enables the local live flag.
+**Action:** Open the review dialog and show the full network, amount, sender, and recipient. For a prerecorded demo, use the existing verified transaction instead of sending another transfer.
 
-**Action:** Select **Live Execute**, read the complete recipient in the modal, then select **Confirm live execution** once.
+**Say:** “A live write requires explicit human confirmation. The backend performs fresh checks, claims the decision once to prevent duplicates, and submits only through KeeperHub MCP.”
 
-**Say:** “The server performs a fresh REST dry-run, validates the non-Safe sender and every gate, then makes one KeeperHub MCP `execute_transfer` call. A failure closes the gate; there is no REST fallback and no automatic retry.”
+## 75–90 seconds: Public proof
 
-**Show:** MCP `execute_transfer`, execution ID/status, and transaction hash when returned.
+**Action:** Open the Sepolia explorer link, then return to the audit timeline.
 
-## 75-90: MCP status and audit evidence
+**Say:** “The explorer proves the onchain result, while the sanitized audit correlates the model decision, every risk check, the REST dry-run, the MCP invocation, and the final transaction evidence—without exposing credentials.”
 
-**Action:** Open the returned Sepolia explorer link, then return to the audit timeline.
-
-**Say:** “MCP is also the only live-status path. The audit correlates the decision, risk checks, REST dry-run, MCP schema and invocation evidence, submission, and final status without exposing credentials.”
-
-**Show:** Explorer network and hash, then newest-first audit events for the same decision. End on: “AI proposes; deterministic policy and a human authorize; KeeperHub MCP executes.”
+**End on:** “VaultMind: AI proposes; deterministic policy protects; a human authorizes; KeeperHub MCP executes.”
 
 ## Demo safety reset
 
-Immediately restore `KEEPERHUB_LIVE_ENABLED=false` in the ignored local configuration and restart or stop the backend. Stop the frontend when the demonstration ends. Never copy credentials into slides, terminals, logs, or repository files.
+Use the safe launcher whenever a new live transfer is unnecessary. After any supervised live demo, stop the application and restart with `KEEPERHUB_LIVE_ENABLED=false`. Never show `.env`, API keys, wallet recovery material, or raw logs in the recording.
