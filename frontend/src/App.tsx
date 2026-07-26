@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { apiClient } from './api'
+import { ApiError, apiClient } from './api'
 import { AgentActivity } from './components/AgentActivity'
 import { AppShell } from './components/AppShell'
 import { ContextInspector, type InspectorTab } from './components/ContextInspector'
@@ -90,10 +90,20 @@ export default function App({ api = apiClient }: Props) {
     [activeDecisionId, executions],
   )
 
+  const decisionHasLiveSubmission = useMemo(() => {
+    if (!activeDecisionId) return false
+    return executions.some((row) =>
+      row.decision_id === activeDecisionId
+      && row.transport === 'mcp'
+      && row.tool_name === 'execute_transfer',
+    )
+  }, [activeDecisionId, executions])
+
   const nextAction: OperatorAction = !analysis
     ? 'analyze'
     : !selectedDecisionMatchesAnalysis
       || liveStatusUnknown
+      || decisionHasLiveSubmission
       || !analysis.risk_preview.allowed
       || !analysis.decision.requires_execution
       ? null
@@ -108,11 +118,12 @@ export default function App({ api = apiClient }: Props) {
     if (!analysis?.decision.requires_execution) return 'No executable decision is available.'
     if (!selectedDecisionMatchesAnalysis) return 'Selected task does not match the displayed decision.'
     if (!analysis.risk_preview.allowed) return analysis.risk_preview.blocked_reason ?? 'Risk evaluation blocked execution.'
+    if (decisionHasLiveSubmission) return 'This decision already has a live submission. Start a new task.'
     if (!analysis.decision.target_address) return 'The decision has no recipient address.'
     if (!matchingSimulation) return 'A successful simulation for this decision is required.'
     if (liveStatusUnknown) return 'Execution status unknown. Check Audit before retrying.'
     return null
-  }, [analysis, health, liveStatusUnknown, matchingSimulation, selectedDecisionMatchesAnalysis])
+  }, [analysis, decisionHasLiveSubmission, health, liveStatusUnknown, matchingSimulation, selectedDecisionMatchesAnalysis])
 
   function resetTask() {
     if (pending === 'live') return
@@ -236,8 +247,14 @@ export default function App({ api = apiClient }: Props) {
       if (!await refreshEvidence(generation)) return
       setReviewing(false)
       setActiveInspectorTab('execution')
-    } catch {
+    } catch (caught) {
       if (generation !== requestGeneration.current) return
+      if (caught instanceof ApiError && (caught.status < 500 || caught.status === 503)) {
+        // The server refused this request before any broadcast could happen.
+        setReviewing(false)
+        setError(caught.message)
+        return
+      }
       setLiveStatusUnknown(true)
       setReviewing(false)
       setError(UNKNOWN_LIVE_STATUS_MESSAGE)

@@ -10,6 +10,16 @@ import type {
   VaultMindApi,
 } from './types'
 
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
@@ -18,7 +28,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     const payload = await response.json().catch(() => null) as { detail?: string; correlation_id?: string } | null
     const suffix = payload?.correlation_id ? ` (${payload.correlation_id})` : ''
-    throw new Error(`${payload?.detail ?? `Request failed: ${response.status}`}${suffix}`)
+    throw new ApiError(response.status, `${payload?.detail ?? `Request failed: ${response.status}`}${suffix}`)
   }
   return response.json() as Promise<T>
 }

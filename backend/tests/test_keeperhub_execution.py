@@ -159,6 +159,32 @@ async def test_transport_interruption_becomes_unknown_non_retryable_receipt():
 
 
 @pytest.mark.asyncio
+async def test_status_transport_failure_becomes_unknown_retryable_receipt():
+    class InterruptingSession:
+        async def list_tools(self):
+            return type("Tools", (), {"tools": required_tools()})()
+
+        async def call_tool(self, name, arguments=None):
+            if name == "get_direct_execution_status":
+                raise RuntimeError("connection dropped mid-response")
+            return None
+
+    class InterruptingFactory:
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def session(self):
+            yield InterruptingSession()
+
+    receipt = await (await ready_adapter(InterruptingFactory())).get_status("direct_1")
+
+    assert receipt.status == "unknown"
+    assert receipt.retryable is True
+    assert receipt.error == "KeeperHub status request failed"
+    assert receipt.raw["invocation"]["operation"] == "get_direct_execution_status"
+
+
+@pytest.mark.asyncio
 async def test_explicit_unknown_status_is_not_downgraded_to_failed():
     fake = FakeSessionFactory(
         tools=required_tools(),

@@ -212,8 +212,14 @@ class KeeperHubAdapter:
                 self._normalize_result(result), "get_direct_execution_status", arguments
             )
         except Exception:
+            # A failed status query proves nothing about the chain outcome, so it
+            # must not surface as a terminal execution failure.
             return self._attach_invocation(
-                self._failed_receipt("KeeperHub status request failed", retryable=True),
+                ExecutionReceipt(
+                    status="unknown",
+                    error="KeeperHub status request failed",
+                    retryable=True,
+                ),
                 "get_direct_execution_status",
                 arguments,
             )

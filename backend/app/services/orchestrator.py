@@ -357,7 +357,7 @@ class TreasuryOrchestrator:
                 event_type="KEEPERHUB_MONITORING_STOPPED",
                 error="KeeperHub status monitoring is unavailable",
             )
-        while last_receipt.status in {"pending", "running"}:
+        while last_receipt.status in {"pending", "running", "unknown"}:
             if self._clock() >= deadline:
                 return self._stop_monitoring(
                     decision,

@@ -835,6 +835,37 @@ async def test_poll_timeout_after_sleep_makes_no_late_status_call():
 
 
 @pytest.mark.asyncio
+async def test_transient_status_failure_keeps_polling_without_reporting_execution_failed():
+    harness = orchestrator_harness(
+        server_live=True,
+        execution=pending_receipt("direct-1"),
+        statuses=[
+            ExecutionReceipt(
+                status="unknown",
+                error="KeeperHub status request failed",
+                retryable=True,
+            ),
+            completed_receipt("direct-1", "0xabc"),
+        ],
+    )
+    confirmed_decision_id = approve_decision(harness)
+
+    result = await harness.orchestrator.execute(
+        ExecuteAgentRequest(
+            mode="live",
+            confirm_live_execution=True,
+            confirmed_decision_id=confirmed_decision_id,
+        )
+    )
+
+    assert result.outcome == "completed"
+    assert result.execution_receipt.transaction_hash == "0xabc"
+    assert "KEEPERHUB_EXECUTION_FAILED" not in harness.audit.event_types
+    assert "KEEPERHUB_EXECUTION_CONFIRMED" in harness.audit.event_types
+    assert [call.name for call in harness.keeperhub.calls].count("get_status") == 2
+
+
+@pytest.mark.asyncio
 async def test_polling_reuses_original_execution_id_when_status_omits_it():
     harness = orchestrator_harness(
         server_live=True,
