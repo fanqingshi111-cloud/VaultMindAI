@@ -25,6 +25,21 @@ def test_current_simulation_source_is_accepted():
     assert _errors(SIMULATION_PATH.read_text(encoding="utf-8")) == []
 
 
+def test_stable_ast_dump_omits_version_specific_empty_lists():
+    import ast
+
+    checker = _checker()
+    assignment = ast.parse("body = {}\nresponse = call()\n").body
+
+    assert checker._stable_ast_dump(assignment[0]) == (
+        "Assign(targets=[Name(id='body', ctx=Store())], value=Dict())"
+    )
+    assert checker._stable_ast_dump(assignment[1]) == (
+        "Assign(targets=[Name(id='response', ctx=Store())], "
+        "value=Call(func=Name(id='call', ctx=Load())))"
+    )
+
+
 @pytest.mark.parametrize(
     ("snippet", "expected"),
     [

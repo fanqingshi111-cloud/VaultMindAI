@@ -273,6 +273,16 @@ def _call_target_signature(node: ast.AST) -> str:
     return type(node).__name__
 
 
+def _stable_ast_dump(node: ast.AST) -> str:
+    """Normalize empty-list fields that ast.dump hides only on newer Python."""
+    return (
+        ast.dump(node, include_attributes=False)
+        .replace(", args=[]", "")
+        .replace(", keywords=[]", "")
+        .replace("keys=[], values=[]", "")
+    )
+
+
 def _indirect_assignment_target(node: ast.AST) -> bool:
     if isinstance(node, (ast.Attribute, ast.Subscript)):
         return True
@@ -389,8 +399,8 @@ def check_source(source: str) -> list[str]:
         ):
             errors.append("async with must be httpx.AsyncClient(...) as client")
         elif (
-            ast.dump(with_node.items[0].context_expr, include_attributes=False),
-            ast.dump(with_node.items[0].optional_vars, include_attributes=False),
+            _stable_ast_dump(with_node.items[0].context_expr),
+            _stable_ast_dump(with_node.items[0].optional_vars),
         ) != EXPECTED_CLIENT_STORE_SHAPE:
             errors.append("unexpected client store shape")
 
@@ -488,7 +498,7 @@ def check_source(source: str) -> list[str]:
         errors.append("expected exactly one body with simulate=True")
 
     protected_name_stores = Counter(
-        (node.id, ast.dump(parents[id(node)], include_attributes=False))
+        (node.id, _stable_ast_dump(parents[id(node)]))
         for node in nodes
         if isinstance(node, ast.Name)
         and isinstance(node.ctx, ast.Store)
