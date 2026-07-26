@@ -72,9 +72,19 @@ export interface RiskEvaluation {
   blocked_reason: string | null
 }
 
+export interface CandidateAnalysis {
+  candidate_id: 'conservative' | 'growth'
+  label: string
+  thesis: string
+  recommended: boolean
+  decision: Decision
+  risk_preview: RiskEvaluation
+}
+
 export interface AnalyzeResult {
   decision: Decision
   risk_preview: RiskEvaluation
+  candidates: CandidateAnalysis[]
 }
 
 export interface ExecutionReceipt {

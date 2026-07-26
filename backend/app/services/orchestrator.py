@@ -12,6 +12,7 @@ from app.schemas import (
     AgentDecision,
     AnalyzeRequest,
     AnalyzeResponse,
+    CandidateAnalysis,
     ExecuteAgentRequest,
     ExecuteAgentResponse,
     ExecutionReceipt,
@@ -23,6 +24,19 @@ from app.schemas import (
 
 Clock = Callable[[], float]
 Sleep = Callable[[float], Awaitable[None]]
+
+_CANDIDATE_PRESENTATION = {
+    "conservative-candidate": (
+        "conservative",
+        "Conservative transfer",
+        "Preserves more available treasury balance with the smallest approved transfer.",
+    ),
+    "growth-candidate": (
+        "growth",
+        "Growth transfer",
+        "Uses the larger approved allocation when the objective prioritizes impact.",
+    ),
+}
 
 
 class ConfirmedDecisionUnavailable(RuntimeError):
@@ -67,14 +81,72 @@ class TreasuryOrchestrator:
             decision_id=None,
         )
         decision = await self._agent.decide(portfolio, market, request.objective)
-        risk_preview = self._enforce_action_allowlist(
-            decision, self._risk.evaluate(decision, portfolio)
+        candidate_factory = getattr(self._agent, "candidate_decisions", None)
+        candidate_decisions = (
+            list(candidate_factory(decision)) if callable(candidate_factory) else []
         )
+        candidates: list[CandidateAnalysis] = []
+        candidate_risks: dict[str, RiskEvaluation] = {}
+        for candidate in candidate_decisions:
+            presentation = _CANDIDATE_PRESENTATION.get(candidate.target)
+            if presentation is None:
+                continue
+            risk = self._enforce_action_allowlist(
+                candidate, self._risk.evaluate(candidate, portfolio)
+            )
+            candidate_risks[candidate.id] = risk
+            self._record_decision(candidate)
+            self._record_risk(risk)
+            self._record_event(
+                "CANDIDATE_DECISION_CREATED",
+                "A fixed Sepolia transaction candidate was created.",
+                decision_id=candidate.id,
+            )
+            self._record_event(
+                "RISK_CHECK_PASSED" if risk.allowed else "RISK_CHECK_BLOCKED",
+                "Risk evaluation passed."
+                if risk.allowed
+                else "Risk evaluation blocked execution.",
+                decision_id=candidate.id,
+            )
+            candidate_id, label, thesis = presentation
+            candidates.append(
+                CandidateAnalysis(
+                    candidate_id=candidate_id,
+                    label=label,
+                    thesis=thesis,
+                    recommended=candidate.id == decision.id,
+                    decision=candidate,
+                    risk_preview=risk,
+                )
+            )
 
-        self._record_decision(decision)
+        risk_preview = candidate_risks.get(decision.id)
+        if risk_preview is None:
+            risk_preview = self._enforce_action_allowlist(
+                decision, self._risk.evaluate(decision, portfolio)
+            )
+            self._record_decision(decision)
+            self._record_risk(risk_preview)
+            self._record_event(
+                "RISK_CHECK_PASSED"
+                if risk_preview.allowed
+                else "RISK_CHECK_BLOCKED",
+                "Risk evaluation passed."
+                if risk_preview.allowed
+                else "Risk evaluation blocked execution.",
+                decision_id=decision.id,
+            )
+
         self._record_event(
             "AGENT_DECISION_CREATED", "Agent decision was created.", decision_id=decision.id
         )
+        if candidates:
+            self._record_event(
+                "TRANSACTION_CANDIDATES_CREATED",
+                "Two fixed Sepolia ETH candidates were prepared for human selection.",
+                decision_id=decision.id,
+            )
         provider_name = getattr(self._agent, "provider_name", "injected")
         provider_model = getattr(self._agent, "model", None)
         is_llm = provider_name not in {"deterministic", "injected"}
@@ -98,13 +170,11 @@ class TreasuryOrchestrator:
             ),
             decision_id=decision.id,
         )
-        self._record_risk(risk_preview)
-        self._record_event(
-            "RISK_CHECK_PASSED" if risk_preview.allowed else "RISK_CHECK_BLOCKED",
-            "Risk evaluation passed." if risk_preview.allowed else "Risk evaluation blocked execution.",
-            decision_id=decision.id,
+        return AnalyzeResponse(
+            decision=decision,
+            risk_preview=risk_preview,
+            candidates=candidates,
         )
-        return AnalyzeResponse(decision=decision, risk_preview=risk_preview)
 
     async def execute(self, request: ExecuteAgentRequest) -> ExecuteAgentResponse:
         if (
@@ -126,6 +196,12 @@ class TreasuryOrchestrator:
                 "The previously audited decision was loaded for execution.",
                 decision_id=decision.id,
             )
+            if request.mode == "simulate" and decision.target in _CANDIDATE_PRESENTATION:
+                self._record_event(
+                    "HUMAN_CANDIDATE_SELECTED",
+                    "The operator selected a fixed candidate for simulation.",
+                    decision_id=decision.id,
+                )
             self._record_risk(risk_evaluation)
             self._record_event(
                 "RISK_CHECK_PASSED" if risk_evaluation.allowed else "RISK_CHECK_BLOCKED",

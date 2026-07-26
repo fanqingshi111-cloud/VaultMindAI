@@ -99,9 +99,19 @@ class ExecuteAgentRequest(ContractModel):
     confirmed_decision_id: str | None = None
 
 
+class CandidateAnalysis(ContractModel):
+    candidate_id: Literal["conservative", "growth"]
+    label: str
+    thesis: str
+    recommended: bool
+    decision: AgentDecision
+    risk_preview: RiskEvaluation
+
+
 class AnalyzeResponse(ContractModel):
     decision: AgentDecision
     risk_preview: RiskEvaluation
+    candidates: list[CandidateAnalysis] = Field(default_factory=list)
 
 
 class ExecuteAgentResponse(ContractModel):

@@ -12,6 +12,39 @@ import {
 
 const RECIPIENT = '0x1111111111111111111111111111111111111111'
 
+const conservativeDecision = {
+  id: 'decision-1',
+  action: 'TRANSFER' as const,
+  amount: '0.0001',
+  token: 'ETH',
+  target: 'conservative-candidate',
+  target_address: RECIPIENT,
+  chain_id: 11155111,
+  reason: 'Preserves more treasury reserves.',
+  confidence: 0.91,
+  requires_execution: true,
+}
+
+const growthDecision = {
+  ...conservativeDecision,
+  id: 'decision-2',
+  amount: '0.0002',
+  target: 'growth-candidate',
+  reason: 'Uses the larger approved allocation.',
+}
+
+const conservativeRisk = {
+  decision_id: 'decision-1',
+  allowed: true,
+  checks: [],
+  blocked_reason: null,
+}
+
+const growthRisk = {
+  ...conservativeRisk,
+  decision_id: 'decision-2',
+}
+
 const simulationRecord: ExecutionRecord = {
   id: 1,
   decision_id: 'decision-1',
@@ -110,24 +143,26 @@ function fakeApi(overrides: Record<string, unknown> = {}) {
       opportunities: [],
     }),
     analyze: vi.fn().mockResolvedValue({
-      decision: {
-        id: 'decision-1',
-        action: 'TRANSFER',
-        amount: '0.001',
-        token: 'ETH',
-        target: 'Sepolia recipient',
-        target_address: RECIPIENT,
-        chain_id: 11155111,
-        reason: 'Controlled test transfer',
-        confidence: 0.91,
-        requires_execution: true,
-      },
-      risk_preview: {
-        decision_id: 'decision-1',
-        allowed: true,
-        checks: [],
-        blocked_reason: null,
-      },
+      decision: conservativeDecision,
+      risk_preview: conservativeRisk,
+      candidates: [
+        {
+          candidate_id: 'conservative',
+          label: 'Conservative transfer',
+          thesis: 'Preserve more available balance.',
+          recommended: true,
+          decision: conservativeDecision,
+          risk_preview: conservativeRisk,
+        },
+        {
+          candidate_id: 'growth',
+          label: 'Growth transfer',
+          thesis: 'Use the larger approved allocation.',
+          recommended: false,
+          decision: growthDecision,
+          risk_preview: growthRisk,
+        },
+      ],
     }),
     execute: vi.fn(),
     executions: vi.fn().mockResolvedValue([]),
@@ -189,6 +224,36 @@ describe('VaultMind operator workflow', () => {
     })
     expect(await screen.findByText('Simulation completed')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Review & Execute' })).toBeVisible()
+  })
+
+  it('lets the human override the AI recommendation before simulation', async () => {
+    const api = fakeApi({
+      execute: vi.fn().mockResolvedValue({
+        outcome: 'simulated_only',
+        decision: growthDecision,
+        risk_evaluation: growthRisk,
+        execution_receipt: null,
+      }),
+    })
+    render(<App api={api as never} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Analyze' }))
+    const growth = screen.getByRole('radio', { name: /Growth transfer/ })
+    expect(screen.getByText('AI recommended')).toBeVisible()
+    expect(document.querySelector('.recommendation-rationale')).toHaveTextContent(
+      'Preserves more treasury reserves.',
+    )
+    expect(growth).toHaveAttribute('aria-checked', 'false')
+
+    await userEvent.click(growth)
+    expect(growth).toHaveAttribute('aria-checked', 'true')
+    await userEvent.click(screen.getByRole('button', { name: 'Run Simulation' }))
+
+    expect(api.execute).toHaveBeenCalledWith({
+      mode: 'simulate',
+      confirm_live_execution: false,
+      confirmed_decision_id: 'decision-2',
+    })
   })
 
   it('offers no execution action when risk blocks the displayed decision', async () => {

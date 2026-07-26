@@ -26,20 +26,34 @@ class DecisionProvider(Protocol):
 
 
 class ModelDecisionProposal(BaseModel):
-    action: Literal["HOLD", "TRANSFER"]
+    selection: Literal["HOLD", "conservative", "growth"]
     reason: str = Field(min_length=1, max_length=240)
     confidence: float = Field(ge=0, le=1)
 
 
+_CANDIDATE_ROUTES = {
+    "conservative": {
+        "label": "Conservative transfer",
+        "thesis": "Use the smallest approved amount to preserve more treasury reserves.",
+        "amount": Decimal("0.0001"),
+    },
+    "growth": {
+        "label": "Growth transfer",
+        "thesis": "Commit a larger approved amount when the objective values impact over maximum reserve preservation.",
+        "amount": Decimal("0.0002"),
+    },
+}
+
+
 _DECISION_INSTRUCTIONS = (
-    "Decide whether VaultMind should HOLD or recommend the single pre-approved "
-    "Sepolia demo transfer. The execution route is fixed by server policy: 0.0001 "
-    "native ETH to the configured allowlisted recipient on chain 11155111. Never "
-    "propose another amount, asset, network, address, protocol action, or autonomous "
-    "execution. Choose TRANSFER only when the user's objective calls for the approved "
-    "demo and the supplied portfolio context supports it; otherwise choose HOLD. "
-    "Return only JSON with action, a concise reason, and confidence from 0 to 1. "
-    'Example: {"action":"HOLD","reason":"Preserve reserves.","confidence":0.9}'
+    "Compare the two server-approved Sepolia ETH transaction candidates and recommend "
+    "one, or choose HOLD. The server owns every executable parameter. Never invent or "
+    "change an amount, asset, network, recipient, protocol action, or tool call. Prefer "
+    "the conservative candidate when reserve preservation dominates; prefer growth only "
+    "when the objective justifies the larger approved allocation and portfolio context "
+    "supports it. Return only JSON with selection, a concise comparative reason, and "
+    "confidence from 0 to 1. Example: "
+    '{"selection":"conservative","reason":"Preserves more reserves.","confidence":0.9}'
 )
 
 
@@ -70,7 +84,18 @@ class _RouteBoundDecisionProvider:
                 "objective": objective,
                 "portfolio": portfolio.model_dump(mode="json"),
                 "market": market.model_dump(mode="json"),
-                "approved_route_available": bool(self._recipient_address),
+                "approved_candidates": [
+                    {
+                        "candidate_id": candidate_id,
+                        "label": route["label"],
+                        "thesis": route["thesis"],
+                        "amount": str(route["amount"]),
+                        "token": "ETH",
+                        "chain_id": 11155111,
+                        "recipient_configured": bool(self._recipient_address),
+                    }
+                    for candidate_id, route in _CANDIDATE_ROUTES.items()
+                ],
             },
             separators=(",", ":"),
         )
@@ -78,13 +103,14 @@ class _RouteBoundDecisionProvider:
     def _decision(self, proposal: ModelDecisionProposal) -> AgentDecision:
         prefix = re.sub(r"[^a-z0-9]+", "-", self.provider_name.lower()).strip("-")
         prefix = prefix or "llm"
-        if proposal.action == "TRANSFER" and self._recipient_address:
+        if proposal.selection in _CANDIDATE_ROUTES and self._recipient_address:
+            route = _CANDIDATE_ROUTES[proposal.selection]
             return AgentDecision(
-                id=f"{prefix}-{uuid4()}",
+                id=f"{prefix}-{proposal.selection}-{uuid4()}",
                 action="TRANSFER",
-                amount=Decimal("0.0001"),
+                amount=route["amount"],
                 token="ETH",
-                target="demo-recipient",
+                target=f"{proposal.selection}-candidate",
                 target_address=self._recipient_address,
                 chain_id=11155111,
                 reason=proposal.reason,
@@ -100,7 +126,7 @@ class _RouteBoundDecisionProvider:
             chain_id=11155111,
             reason=(
                 proposal.reason
-                if proposal.action == "HOLD"
+                if proposal.selection == "HOLD"
                 else "No approved recipient is configured; funds held."
             ),
             confidence=proposal.confidence,
@@ -229,6 +255,37 @@ class AgentService:
             return await self._provider.create_decision(portfolio, market, objective)
         return self._fallback_decision()
 
+    def candidate_decisions(self, recommendation: AgentDecision) -> list[AgentDecision]:
+        if self._recipient_address is None:
+            return []
+        provider_prefix = re.sub(
+            r"[^a-z0-9]+", "-", self.provider_name.lower()
+        ).strip("-") or "llm"
+        candidates: list[AgentDecision] = []
+        for candidate_id, route in _CANDIDATE_ROUTES.items():
+            if recommendation.target == f"{candidate_id}-candidate":
+                candidates.append(recommendation)
+                continue
+            candidates.append(
+                AgentDecision(
+                    id=f"{provider_prefix}-{candidate_id}-{uuid4()}",
+                    action="TRANSFER",
+                    amount=route["amount"],
+                    token="ETH",
+                    target=f"{candidate_id}-candidate",
+                    target_address=self._recipient_address,
+                    chain_id=11155111,
+                    reason=f"Alternative fixed route: {route['thesis']}",
+                    confidence=(
+                        recommendation.confidence
+                        if recommendation.action == "TRANSFER"
+                        else 0.0
+                    ),
+                    requires_execution=True,
+                )
+            )
+        return candidates
+
     def _fallback_decision(self) -> AgentDecision:
         if self._recipient_address:
             return AgentDecision(
@@ -236,7 +293,7 @@ class AgentService:
                 action="TRANSFER",
                 amount=Decimal("0.0001"),
                 token="ETH",
-                target="demo-recipient",
+                target="conservative-candidate",
                 target_address=self._recipient_address,
                 chain_id=11155111,
                 reason="Safe Sepolia demo transfer.",

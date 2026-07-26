@@ -126,7 +126,7 @@ async def test_openai_provider_uses_responses_api_and_server_owned_route():
             self.kwargs = kwargs
             return SimpleNamespace(
                 output_parsed=ModelDecisionProposal(
-                    action="TRANSFER",
+                    selection="conservative",
                     reason="The approved demo matches the objective.",
                     confidence=0.86,
                 )
@@ -162,7 +162,9 @@ async def test_openai_provider_holds_when_model_selects_hold():
         async def parse(self, **kwargs):
             return SimpleNamespace(
                 output_parsed=ModelDecisionProposal(
-                    action="HOLD", reason="The objective prioritizes reserves.", confidence=0.91
+                    selection="HOLD",
+                    reason="The objective prioritizes reserves.",
+                    confidence=0.91,
                 )
             )
 
@@ -217,7 +219,7 @@ async def test_compatible_chat_provider_uses_json_output_and_server_owned_route(
             self.kwargs = kwargs
             message = SimpleNamespace(
                 content=(
-                    '{"action":"TRANSFER","reason":"Approved demo requested.",'
+                    '{"selection":"growth","reason":"Approved demo requested.",'
                     '"confidence":0.88}'
                 )
             )
@@ -236,8 +238,8 @@ async def test_compatible_chat_provider_uses_json_output_and_server_owned_route(
         portfolio(), market(), "Run the approved Sepolia demo"
     )
 
-    assert decision.id.startswith("deepseek-")
-    assert decision.amount == Decimal("0.0001")
+    assert decision.id.startswith("deepseek-growth-")
+    assert decision.amount == Decimal("0.0002")
     assert decision.target_address == RECIPIENT
     assert completions.kwargs["model"] == "deepseek-v4-flash"
     assert completions.kwargs["response_format"] == {"type": "json_object"}
@@ -261,3 +263,25 @@ async def test_compatible_chat_provider_rejects_invalid_json():
 
     with pytest.raises(DecisionGenerationError, match="invalid"):
         await provider.create_decision(portfolio(), market(), "Reject invalid output")
+
+
+@pytest.mark.asyncio
+async def test_agent_service_exposes_two_fixed_candidates_around_recommendation():
+    service = AgentService(provider=None, recipient_address=RECIPIENT)
+    recommendation = await service.decide(
+        portfolio(), market(), "Prefer the conservative candidate"
+    )
+
+    candidates = service.candidate_decisions(recommendation)
+
+    assert len(candidates) == 2
+    assert {candidate.target for candidate in candidates} == {
+        "conservative-candidate",
+        "growth-candidate",
+    }
+    assert {candidate.amount for candidate in candidates} == {
+        Decimal("0.0001"),
+        Decimal("0.0002"),
+    }
+    assert recommendation in candidates
+    assert all(candidate.target_address == RECIPIENT for candidate in candidates)

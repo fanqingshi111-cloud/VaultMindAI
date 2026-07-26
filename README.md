@@ -4,7 +4,7 @@
 
 **AI proposes; deterministic policy protects; a human authorizes; KeeperHub MCP executes.**
 
-VaultMind is an AI treasury operator console built for the DoraHacks Agents Onchain hackathon. An LLM (DeepSeek by default, or another OpenAI-compatible provider) analyzes a demo treasury and proposes a decision; a deterministic risk engine evaluates every policy rule; a KeeperHub REST dry-run proves the transfer shape without moving funds; and only after explicit human review does a single KeeperHub MCP call move real Sepolia test ETH — with a complete, sanitized audit trail from decision to transaction hash.
+VaultMind is an AI treasury operator console built for the DoraHacks Agents Onchain hackathon. An LLM (DeepSeek by default, or another OpenAI-compatible provider) compares two fixed Sepolia ETH candidates and recommends one with a reason; the human makes the final selection, a deterministic risk engine evaluates every policy rule, a KeeperHub REST dry-run proves the selected transfer shape without moving funds, and only after explicit review does a single KeeperHub MCP call move real Sepolia test ETH — with a complete, sanitized audit trail from recommendation to transaction hash.
 
 ```mermaid
 flowchart LR
@@ -22,7 +22,7 @@ _Coming soon — the 90-second walkthrough follows [docs/demo-script.md](docs/de
 
 ## Purpose and Route A boundary
 
-VaultMind is a hackathon operator console for one deliberately narrow workflow: analyze a demo treasury, apply deterministic policy, run a no-write KeeperHub REST dry-run for a small native ETH transfer, and—only after explicit human confirmation—submit that transfer on Sepolia through KeeperHub MCP. Route A does not implement mainnet, ERC-20, protocol actions, x402, or MPP.
+VaultMind is a hackathon operator console for one deliberately narrow workflow: compare fixed `0.0001 ETH` and `0.0002 ETH` Sepolia candidates to the same allowlisted recipient, let the operator make the final selection, apply deterministic policy, run a no-write KeeperHub REST dry-run, and—only after explicit human confirmation—submit the selected transfer through KeeperHub MCP. Route A does not implement mainnet, ERC-20, protocol actions, x402, or MPP.
 
 Sepolia is the accepted network for this hackathon demonstration. Use test ETH only; do not use production funds.
 
@@ -41,12 +41,22 @@ VaultMind never signs a transaction, holds wallet material, broadcasts through a
 React dashboard
     -> same-origin VaultMind API routes
 FastAPI orchestrator
-    -> configurable LLM JSON recommendation (or explicit deterministic fallback)
+    -> configurable LLM comparison of two server-owned candidates
+    -> explicit human candidate selection
     -> deterministic itemized Risk Engine
     -> KeeperHub REST dry-run (simulate=true)
     -> guarded KeeperHub MCP live write + live status
     -> SQLite audit trail
 ```
+
+## Candidate comparison
+
+The executable candidate set is server-owned and deliberately small:
+
+- `conservative`: `0.0001 ETH`, optimized for reserve preservation;
+- `growth`: `0.0002 ETH`, available when the objective justifies the larger allocation.
+
+Both use native ETH, Sepolia `11155111`, and the configured allowlisted recipient. The model may return only `HOLD`, `conservative`, or `growth`; it cannot invent transaction parameters. The dashboard highlights the AI recommendation, but the operator selects the candidate that is audited, simulated, reviewed, and—if separately confirmed—submitted through KeeperHub MCP.
 
 ## Prerequisites and setup
 

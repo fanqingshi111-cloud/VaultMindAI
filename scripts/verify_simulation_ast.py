@@ -102,7 +102,7 @@ EXPECTED_CALL_TARGETS = Counter(
         "attr:name:self._wei_amount": 1,
         "attr:name:value.items": 1,
         "attr:name:value.replace": 1,
-        "name:Decimal": 1,
+        "name:Decimal": 2,
         "name:ExecutionReceipt": 2,
         "name:bool": 1,
         "name:deepcopy": 1,

@@ -39,6 +39,7 @@ const analysis = {
     checks: [{ name: 'amount_limit', passed: true, detail: 'Within limit' }],
     blocked_reason: null,
   },
+  candidates: [],
 } satisfies AnalyzeResult
 
 const result = {

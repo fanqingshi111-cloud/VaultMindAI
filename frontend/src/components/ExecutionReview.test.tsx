@@ -24,6 +24,7 @@ const analysis = {
     checks: [],
     blocked_reason: null,
   },
+  candidates: [],
 } satisfies AnalyzeResult
 
 const simulation = {
@@ -55,6 +56,7 @@ const replacementAnalysis = {
     ...analysis.risk_preview,
     decision_id: 'decision-2',
   },
+  candidates: [],
 } satisfies AnalyzeResult
 
 const replacementSimulation = {

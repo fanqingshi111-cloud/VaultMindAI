@@ -1,4 +1,5 @@
-import type { AnalyzeResult, ExecuteResult } from '../types'
+import type { AnalyzeResult, CandidateAnalysis, ExecuteResult } from '../types'
+import { CandidateComparison } from './CandidateComparison'
 import { DecisionSummary } from './DecisionSummary'
 import { TransactionReceipt } from './TransactionReceipt'
 
@@ -7,6 +8,8 @@ interface AgentActivityProps {
   result: ExecuteResult | null
   pending: 'analyze' | 'simulate' | 'live' | null
   simulationReady: boolean
+  selectedDecisionId?: string
+  onSelectCandidate(candidate: CandidateAnalysis): void
   onSelectDecision(): void
   onSelectExecution(): void
 }
@@ -25,6 +28,14 @@ export function AgentActivity(props: AgentActivityProps) {
         </div>
       )}
       {props.pending === 'analyze' && <p className="activity-running">Analyzing portfolio, market context, and policy…</p>}
+      {props.analysis && (
+        <CandidateComparison
+          candidates={props.analysis.candidates}
+          selectedDecisionId={props.selectedDecisionId}
+          disabled={props.pending !== null}
+          onSelect={props.onSelectCandidate}
+        />
+      )}
       {props.analysis && <DecisionSummary analysis={props.analysis} onInspect={props.onSelectDecision} />}
       {props.pending === 'simulate' && <p className="activity-running">Running KeeperHub REST dry-run…</p>}
       {props.simulationReady && (

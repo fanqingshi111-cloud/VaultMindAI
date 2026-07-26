@@ -11,6 +11,7 @@ MIN_RESERVE_RATIO = Decimal("0.20")
 MIN_CONFIDENCE = 0.70
 ALLOWED_CHAIN_ID = 11155111
 ALLOWED_TOKEN = "ETH"
+ALLOWED_CANDIDATE_AMOUNTS = {Decimal("0.0001"), Decimal("0.0002")}
 
 
 class _PolicyRiskCheck(RiskCheck):
@@ -40,6 +41,16 @@ def _available_balance(
         "available_balance",
         decision.amount <= portfolio.available_balance,
         "Transfer amount must not exceed available balance.",
+    )
+
+
+def _candidate_amount_allowlist(
+    decision: AgentDecision, portfolio: PortfolioState, settings: Settings
+) -> _PolicyRiskCheck:
+    return _check(
+        "candidate_amount_allowlist",
+        decision.amount in ALLOWED_CANDIDATE_AMOUNTS,
+        "Amount must match one of the two fixed transaction candidates.",
     )
 
 
@@ -118,6 +129,7 @@ RiskRule = Callable[[AgentDecision, PortfolioState, Settings], _PolicyRiskCheck]
 
 RISK_RULES: tuple[RiskRule, ...] = (
     _positive_amount,
+    _candidate_amount_allowlist,
     _available_balance,
     _max_allocation,
     _reserve_ratio,

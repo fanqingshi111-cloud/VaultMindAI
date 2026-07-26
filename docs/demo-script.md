@@ -16,9 +16,9 @@
 
 **Action:** Select **Analyze**.
 
-**Say:** “DeepSeek returns a structured HOLD or TRANSFER recommendation. The server—not the model—owns the network, asset, amount, and allowlisted recipient. Analyze cannot move funds.”
+**Say:** “DeepSeek compares two fixed Sepolia candidates, recommends one with a reason, and leaves the final selection to the operator. The server—not the model—owns the network, asset, amounts, and allowlisted recipient. Analyze cannot move funds.”
 
-**Show:** The decision, confidence, Sepolia chain `11155111`, recipient, and itemized risk checks.
+**Show:** The `0.0001 ETH` conservative card, the `0.0002 ETH` growth card, the AI recommendation badge, the operator's selection, and itemized risk checks.
 
 ## 45–60 seconds: REST dry-run
 

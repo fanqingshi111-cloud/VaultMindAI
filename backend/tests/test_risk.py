@@ -10,6 +10,7 @@ from app.services.risk import RiskEngine
 RECIPIENT = "0xaAaAaAaaAaAaAaaAaAAAAAAAAaaaAaAaAaaAaaAa"
 CHECK_ORDER = [
     "positive_amount",
+    "candidate_amount_allowlist",
     "available_balance",
     "max_allocation",
     "reserve_ratio",
@@ -60,10 +61,18 @@ def test_safe_small_transfer_is_allowed():
     assert all(check.status == "PASS" for check in result.checks)
 
 
+def test_growth_candidate_is_allowed():
+    result = engine().evaluate(transfer(amount="0.0002"), portfolio())
+
+    assert result.allowed is True
+    assert all(check.status == "PASS" for check in result.checks)
+
+
 @pytest.mark.parametrize(
     ("decision", "expected_check"),
     [
         (transfer(amount="0"), "positive_amount"),
+        (transfer(amount="0.0003"), "candidate_amount_allowlist"),
         (transfer(amount="0.009"), "available_balance"),
         (transfer(amount="0.0031"), "max_allocation"),
         (transfer(amount="0.0061"), "reserve_ratio"),
@@ -100,7 +109,7 @@ def test_all_checks_run_in_stable_order_after_failures():
     )
 
     assert [check.name for check in result.checks] == CHECK_ORDER
-    assert [check.status for check in result.checks].count("FAIL") == 5
+    assert [check.status for check in result.checks].count("FAIL") == 6
 
 
 def test_hold_is_allowed_without_execution_checks():

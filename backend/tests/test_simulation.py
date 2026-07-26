@@ -185,20 +185,39 @@ async def test_simulate_does_not_mark_protocol_errors_retryable():
 
 
 @pytest.mark.asyncio
-async def test_simulate_rejects_amount_other_than_the_route_a_transfer_amount():
+async def test_simulate_accepts_the_growth_candidate_amount():
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return httpx.Response(200, json=SUCCESS)
+        return httpx.Response(
+            200, json={**SUCCESS, "value": "200000000000000"}
+        )
 
     request = execution_request().model_copy(update={"amount": Decimal("0.0002")})
     receipt = await KeeperHubSimulationClient(
         configured_settings(), transport=httpx.MockTransport(handler)
     ).simulate(request)
 
+    assert receipt.status == "simulated"
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_simulate_rejects_amount_outside_fixed_candidates():
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=SUCCESS)
+
+    request = execution_request().model_copy(update={"amount": Decimal("0.0003")})
+    receipt = await KeeperHubSimulationClient(
+        configured_settings(), transport=httpx.MockTransport(handler)
+    ).simulate(request)
+
     assert receipt.status == "failed"
-    assert "0.0001" in (receipt.error or "")
+    assert "fixed candidate amounts" in (receipt.error or "")
     assert requests == []
 
 

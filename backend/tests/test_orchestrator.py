@@ -23,6 +23,7 @@ from app.schemas import (
     RiskEvaluation,
 )
 from app.services.orchestrator import TreasuryOrchestrator
+from app.services.agent import AgentService
 from app.services.audit import AuditService
 from app.services.keeperhub import KeeperHubAdapter, SenderEvidence
 from app.services.simulation import REST_SIMULATION_CONTRACT
@@ -300,6 +301,7 @@ def orchestrator_harness(
     audit=None,
     keeperhub=None,
     simulator=None,
+    agent=None,
 ):
     audit = audit or FakeAudit()
     simulator = simulator or FakeSimulator(simulation or simulated_receipt())
@@ -316,7 +318,7 @@ def orchestrator_harness(
         orchestrator=TreasuryOrchestrator(
             portfolio=FakePortfolio(),
             market=FakeMarket(),
-            agent=FakeAgent(decision or safe_decision()),
+            agent=agent or FakeAgent(decision or safe_decision()),
             risk=FakeRisk(risk_allowed),
             audit=audit,
             keeperhub=keeperhub,
@@ -348,6 +350,58 @@ async def test_analyze_persists_one_decision_and_its_risk_preview():
     assert harness.audit.decisions == [result.decision]
     assert harness.audit.risks == [result.risk_preview]
     assert harness.audit.commits >= 2
+
+
+@pytest.mark.asyncio
+async def test_analyze_persists_two_fixed_candidates_and_recommendation():
+    agent = AgentService(provider=None, recipient_address="0xrecipient")
+    harness = orchestrator_harness(agent=agent)
+
+    result = await harness.orchestrator.analyze(
+        AnalyzeRequest(risk_profile="MEDIUM", objective="compare both routes")
+    )
+
+    assert len(result.candidates) == 2
+    assert {candidate.candidate_id for candidate in result.candidates} == {
+        "conservative",
+        "growth",
+    }
+    assert sum(candidate.recommended for candidate in result.candidates) == 1
+    assert result.decision.target == "conservative-candidate"
+    assert {decision.amount for decision in harness.audit.decisions} == {
+        Decimal("0.0001"),
+        Decimal("0.0002"),
+    }
+    assert "TRANSACTION_CANDIDATES_CREATED" in harness.audit.event_types
+    assert harness.audit.event_types.count("CANDIDATE_DECISION_CREATED") == 2
+
+
+@pytest.mark.asyncio
+async def test_human_selected_growth_candidate_is_bound_to_simulation():
+    agent = AgentService(provider=None, recipient_address="0xrecipient")
+    harness = orchestrator_harness(agent=agent)
+    analysis = await harness.orchestrator.analyze(
+        AnalyzeRequest(risk_profile="MEDIUM", objective="compare both routes")
+    )
+    growth = next(
+        candidate
+        for candidate in analysis.candidates
+        if candidate.candidate_id == "growth"
+    )
+
+    result = await harness.orchestrator.execute(
+        ExecuteAgentRequest(
+            mode="simulate",
+            confirm_live_execution=False,
+            confirmed_decision_id=growth.decision.id,
+        )
+    )
+
+    assert result.outcome == "simulated_only"
+    assert result.decision.id == growth.decision.id
+    assert result.decision.amount == Decimal("0.0002")
+    assert harness.simulator.calls[-1].payload.amount == Decimal("0.0002")
+    assert "HUMAN_CANDIDATE_SELECTED" in harness.audit.event_types
 
 
 @pytest.mark.asyncio

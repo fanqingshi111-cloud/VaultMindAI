@@ -10,7 +10,7 @@ VaultMind 是一个面向链上资金操作的 AI 决策与风控控制台。当
 
 - Ethereum Sepolia 测试网，Chain ID 为 `11155111`；
 - 原生 ETH 转账；
-- 固定演示金额 `0.0001 ETH`；
+- 两个固定候选金额：保守方案 `0.0001 ETH` 与进取方案 `0.0002 ETH`；
 - KeeperHub REST 仿真；
 - KeeperHub MCP 链上执行和状态查询；
 - 决策、风险检查、仿真结果和执行状态的 SQLite 审计记录。
@@ -55,9 +55,9 @@ Vite 开发服务器把前端的相对 API 请求转发给 FastAPI，因此 Keep
 
 `AgentService` 接收三个输入：用户目标、演示投资组合和市场快照。
 
-配置 `LLM_API_KEY` 后，后端会通过可配置的 LLM 接口请求 JSON 决策。默认预设为 DeepSeek 的 `chat/completions` 接口，也可通过 `LLM_PROVIDER`、`LLM_API_STYLE`、`LLM_BASE_URL` 和 `LLM_MODEL` 切换到 OpenAI Responses 或其他兼容服务。模型只负责在 `HOLD` 和预先批准的 `TRANSFER` 之间做判断，并生成理由和置信度；网络、币种、金额和接收地址由服务器固定，模型不能修改。未配置 LLM Key 时，应用会明确显示并使用确定性的安全降级：
+配置 `LLM_API_KEY` 后，后端会通过可配置的 LLM 接口请求 JSON 推荐。默认预设为 DeepSeek 的 `chat/completions` 接口，也可通过 `LLM_PROVIDER`、`LLM_API_STYLE`、`LLM_BASE_URL` 和 `LLM_MODEL` 切换到 OpenAI Responses 或其他兼容服务。模型只能在 `HOLD`、保守候选和进取候选之间选择并给出比较理由与置信度；网络、币种、两个候选金额和接收地址由服务器固定，模型不能修改。最终候选由用户在界面中选择。未配置 LLM Key 时，应用会明确显示并使用确定性的安全降级：
 
-- 已配置接收地址时，生成一笔 `0.0001 ETH` 的 Sepolia 转账建议；
+- 已配置接收地址时，默认推荐保守候选，同时展示 `0.0001 ETH` 与 `0.0002 ETH` 两个固定方案；
 - 没有配置接收地址时，返回 `HOLD`，不产生执行请求。
 
 这种设计让黑客松演示可以重复验证，也避免模型自由生成金额、网络或地址后直接进入执行阶段。即使以后接入模型，模型输出仍必须通过后面的固定风控规则。
@@ -167,10 +167,11 @@ http://127.0.0.1:5173/
 
 1. 查看左侧状态，确认 `REST simulation ready` 和 `MCP ready`。如果只做仿真，至少要保证 REST 可用。
 2. 在底部输入目标，例如：`保留足够余额，并验证一笔小额 Sepolia ETH 转账。`
-3. 点击 Analyze。系统生成决策并展示全部风险检查。
-4. 风险通过后点击 Simulate。系统调用 KeeperHub REST 进行只读仿真。
-5. 在右侧 Execution 页签核对发送地址、接收地址、金额和 Gas 估算。
-6. Audit 页签可以查看决策、风险、仿真和执行事件的时间线。
+3. 点击 Analyze。系统展示两个固定候选、AI 推荐标记、比较理由和各自风险检查。
+4. 用户选择最终候选；可以接受 AI 推荐，也可以选择另一个通过风控的方案。
+5. 风险通过后点击 Simulate。系统只对用户选中的候选调用 KeeperHub REST 进行只读仿真。
+6. 在右侧 Execution 页签核对发送地址、接收地址、金额和 Gas 估算。
+7. Audit 页签可以查看推荐、用户选择、风险、仿真和执行事件的时间线。
 
 默认一键启动模式到仿真为止，不会转出测试 ETH。
 
@@ -179,7 +180,7 @@ http://127.0.0.1:5173/
 真实演示会移动测试 ETH。操作前要确认：
 
 - 网络是 Ethereum Sepolia `11155111`；
-- 金额是 `0.0001 ETH`；
+- 金额是用户最终选择的固定候选值：`0.0001 ETH` 或 `0.0002 ETH`；
 - 接收地址完整无误；
 - 仿真结果为成功，`wouldRevert=false`；
 - KeeperHub 管理的钱包有足够的 Sepolia 测试 ETH；

@@ -12,6 +12,7 @@ import { TaskSidebar } from './components/TaskSidebar'
 import type {
   AnalyzeResult,
   AuditEvent,
+  CandidateAnalysis,
   ExecuteResult,
   ExecutionRecord,
   Health,
@@ -179,6 +180,21 @@ export default function App({ api = apiClient }: Props) {
     }
   }
 
+  function selectCandidate(candidate: CandidateAnalysis) {
+    if (pending !== null) return
+    setAnalysis((current) => current ? {
+      ...current,
+      decision: candidate.decision,
+      risk_preview: candidate.risk_preview,
+    } : current)
+    setSelectedDecisionId(candidate.decision.id)
+    setResult(null)
+    setReviewing(false)
+    setLiveStatusUnknown(false)
+    setError(null)
+    setActiveInspectorTab('decision')
+  }
+
   async function runSimulation() {
     const generation = requestGeneration.current + 1
     requestGeneration.current = generation
@@ -192,10 +208,11 @@ export default function App({ api = apiClient }: Props) {
       })
       if (generation !== requestGeneration.current) return
       setResult(nextResult)
-      setAnalysis({
+      setAnalysis((current) => ({
         decision: nextResult.decision,
         risk_preview: nextResult.risk_evaluation,
-      })
+        candidates: current?.candidates ?? [],
+      }))
       setSelectedDecisionId(nextResult.decision.id)
       if (!await refreshEvidence(generation)) return
       setActiveInspectorTab('execution')
@@ -229,10 +246,11 @@ export default function App({ api = apiClient }: Props) {
       })
       if (generation !== requestGeneration.current) return
       setResult(nextResult)
-      setAnalysis({
+      setAnalysis((current) => ({
         decision: nextResult.decision,
         risk_preview: nextResult.risk_evaluation,
-      })
+        candidates: current?.candidates ?? [],
+      }))
       if (
         nextResult.outcome === 'unknown'
         || nextResult.execution_receipt?.status === 'unknown'
@@ -299,6 +317,8 @@ export default function App({ api = apiClient }: Props) {
               result={result}
               pending={pending}
               simulationReady={Boolean(matchingSimulation)}
+              selectedDecisionId={activeDecisionId}
+              onSelectCandidate={selectCandidate}
               onSelectDecision={() => setActiveInspectorTab('decision')}
               onSelectExecution={() => setActiveInspectorTab('execution')}
             />

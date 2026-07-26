@@ -21,7 +21,7 @@ REST_SIMULATION_CONTRACT = {
     "properties": {
         "chainId": {"type": "string", "const": "11155111"},
         "recipientAddress": {"type": "string", "pattern": "^0x[0-9a-fA-F]{40}$"},
-        "amount": {"type": "string"},
+        "amount": {"type": "string", "enum": ["0.0001", "0.0002"]},
         "simulate": {"type": "boolean", "const": True},
     },
 }
@@ -155,8 +155,8 @@ class KeeperHubSimulationClient:
             return "Only native ETH simulations are supported"
         if request.chain_id != 11155111:
             return "Only Sepolia simulations are supported"
-        if request.amount != Decimal("0.0001"):
-            return "Only the Route A amount 0.0001 ETH is supported"
+        if request.amount not in {Decimal("0.0001"), Decimal("0.0002")}:
+            return "Only the fixed candidate amounts 0.0001 or 0.0002 ETH are supported"
         if not request.recipient or not request.recipient.strip():
             return "A transfer recipient is required"
         if not _ADDRESS.fullmatch(request.recipient):
