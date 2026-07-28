@@ -18,7 +18,13 @@ flowchart LR
 
 ## Demo video
 
-_Coming soon — the 90-second walkthrough follows [docs/demo-script.md](docs/demo-script.md). Verified on-chain evidence is listed below in this README._
+**[Watch the final bilingual demo (1:58)](docs/assets/vaultmind-introduction-video-final.mp4)**
+
+The Chinese-and-English walkthrough shows the DeepSeek candidate comparison,
+human selection, deterministic policy checks, KeeperHub REST dry-run, Audit and
+Execution views, explicit human review, and the verified Sepolia transaction on
+Etherscan. The narration is based on [docs/demo-script.md](docs/demo-script.md),
+and the public on-chain evidence is also listed below.
 
 ## Purpose and Route A boundary
 
@@ -136,7 +142,13 @@ Open `http://localhost:5173`. Local development routes the dashboard's relative 
 
 ## Readiness
 
-Readiness is intentionally split. A dry-run needs `simulation.configured=true`; live execution additionally needs `mcp.ready=true`, `missing_tools=[]`, and `live_enabled=false` until the operator reaches the explicit confirmation step.
+Readiness is intentionally split. A dry-run needs
+`simulation.configured=true`; the normal safe launcher keeps
+`live_enabled=false`. A supervised live run additionally requires
+`mcp.ready=true` and `missing_tools=[]`, and must be restarted through the
+guarded live launcher. Only that explicitly selected mode reports
+`live_enabled=true`; the dashboard still requires the operator to review and
+confirm the exact transfer before the single MCP write.
 
 ```powershell
 $health = Invoke-RestMethod http://127.0.0.1:8000/health

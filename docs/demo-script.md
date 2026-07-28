@@ -1,4 +1,4 @@
-# VaultMind 90-second demo script
+# VaultMind two-minute demo guide
 
 ## 0–15 seconds: The trust boundary
 
@@ -6,13 +6,13 @@
 
 **Show:** The flow from LLM decision to Risk Engine, REST dry-run, human confirmation, MCP execution, and audit. State that the demo uses native test ETH on Sepolia, never mainnet funds.
 
-## 15–30 seconds: Readiness and safe defaults
+## 15–35 seconds: Readiness and safe defaults
 
 **Say:** “Simulation readiness and live MCP readiness are separate. Live mode starts disabled, and all required KeeperHub tools must be discovered before a write can be considered.”
 
 **Show:** The DeepSeek model, `simulation.configured`, `mcp.ready`, an empty `missing_tools` list, and `live_enabled=false`.
 
-## 30–45 seconds: Analyze without moving funds
+## 35–60 seconds: Analyze without moving funds
 
 **Action:** Select **Analyze**.
 
@@ -20,7 +20,7 @@
 
 **Show:** The `0.0001 ETH` conservative card, the `0.0002 ETH` growth card, the AI recommendation badge, the operator's selection, and itemized risk checks.
 
-## 45–60 seconds: REST dry-run
+## 60–80 seconds: REST dry-run
 
 **Action:** Select **Run Simulation** while live mode remains off.
 
@@ -28,13 +28,13 @@
 
 **Show:** `simulated_only`, transport `keeperhub_rest`, a valid sender, a positive gas estimate, and no transaction hash.
 
-## 60–75 seconds: Human-gated MCP execution
+## 80–105 seconds: Human-gated MCP execution
 
 **Action:** Open the review dialog and show the full network, amount, sender, and recipient. For a prerecorded demo, use the existing verified transaction instead of sending another transfer.
 
 **Say:** “A live write requires explicit human confirmation. The backend performs fresh checks, claims the decision once to prevent duplicates, and submits only through KeeperHub MCP.”
 
-## 75–90 seconds: Public proof
+## 105–120 seconds: Public proof
 
 **Action:** Open the Sepolia explorer link, then return to the audit timeline.
 
